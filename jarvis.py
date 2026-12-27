@@ -1,1175 +1,888 @@
-"""JARVIS: персональний помічник для Windows."""
-
+"""JARVIS: локальний помічник Windows. Python 3.10+.
+Залежності: pip install customtkinter psutil send2trash
+"""
 import heapq
 import json
 import os
 import queue
 import re
-import stat
-import shutil
-import subprocess
-import sys
 import threading
-import urllib.request
-import webbrowser
 import time
 import tkinter as tk
-from collections import deque
+from datetime import datetime
 from pathlib import Path
-from tkinter import font as tkfont
 from tkinter import messagebox, ttk
-from urllib.parse import quote_plus
+import urllib.request
 
 import customtkinter as ctk
 import psutil
 from send2trash import send2trash
 
-ctk.set_appearance_mode("dark")
-ctk.set_default_color_theme("blue")
+ctk.set_appearance_mode('dark')
 
-BG = "#08111F"
-PANEL = "#0F1B2E"
-CARD = "#16253D"
-LINE = "#263A59"
-BLUE = "#38BDF8"
-VIOLET = "#A78BFA"
-GREEN = "#34D399"
-RED = "#FB7185"
-TEXT = "#EEF4FF"
-MUTED = "#8FA3C2"
-ACCENT = "#0369A1"
+DATA = Path(os.getenv('APPDATA', str(Path.home()))) / 'JARVIS'
+DATA.mkdir(parents=True, exist_ok=True)
+NOTES = DATA / 'notes.txt'
+LOG = DATA / 'actions.log'
+LANG_FILE = DATA / 'language.json'
 
-SETTINGS = Path.home() / ".jarvis.json"
-STARTUP = (Path(os.environ.get("APPDATA", str(Path.home())))
-           / "Microsoft/Windows/Start Menu/Programs/Startup/jarvis.cmd")
-AI_URL = "http://127.0.0.1:1234/v1"   # локальний сервер LM Studio
-THEMES = {
-    "Синя": (BG, PANEL, CARD, LINE, BLUE, ACCENT),
-    "Смарагдова": ("#06140F", "#0C2018", "#122C21", "#1F4A37",
-                   "#34D399", "#047857"),
-    "Фіолетова": ("#100B1F", "#191230", "#231A42", "#3B2D66",
-                  "#C084FC", "#7C3AED"),
-    "Червона": ("#170A0D", "#241014", "#32171D", "#572832",
-                "#FB7185", "#BE123C"),
-}
-try:
-    THEME = json.loads(SETTINGS.read_text(encoding="utf-8"))["theme"]
-    BG, PANEL, CARD, LINE, BLUE, ACCENT = THEMES[THEME]
-except (OSError, ValueError, KeyError, TypeError):
-    THEME = "Синя"
-
-VERSION = "3.5"
-# Встав сюди Raw-посилання на свій jarvis.py на GitHub
-UPDATE_URL = "https://raw.githubusercontent.com/sunsetsgw/jarvis/main/jarvis.py"
-
-GB = 1024 ** 3
-MAX_RESULTS = 100
-REPARSE_POINT = 0x400
-ALL_DRIVES = "Усі диски"
-SIZE_OPTIONS = {
-    "100 МБ": 100 * 1024 ** 2,
-    "500 МБ": 500 * 1024 ** 2,
-    "1 ГБ": GB,
-    "5 ГБ": 5 * GB,
-}
-
-SYSTEM_DRIVE = os.environ.get("SystemDrive", "C:").upper()
-USER_FOLDERS = ("Downloads", "Documents", "Pictures",
-                "Videos", "Music", "Desktop")
-BLOCKED_FOLDERS = {
-    "appdata", "windows", "program files", "program files (x86)",
-    "programdata", "node_modules", ".git", ".venv", "onedrive",
-    "$recycle.bin", "system volume information", "recovery",
-    "windowsapps", "steamapps", "xboxgames", "epic games",
-}
-# Поза особистими папками ці файли не чіпаємо
-BLOCKED_EXTENSIONS = {".sys", ".dll", ".exe"}
-SKIP_IN_SEARCH = {"$recycle.bin", "system volume information"}
-
-
-SITES = {
-    "ютуб": "https://www.youtube.com",
-    "гугл": "https://www.google.com",
-    "тікток": "https://www.tiktok.com",
-    "саундклауд": "https://soundcloud.com",
-    "гітхаб": "https://github.com",
-}
-PROGRAMS = {
-    "блокнот": "notepad.exe",
-    "калькулятор": "calc.exe",
-    "диспетчер": "taskmgr.exe",
-    "кошик": "shell:RecycleBinFolder",
-    "сховище": "ms-settings:storagesense",
+LANGS = ['Українська', 'English', 'Polski', 'Русский']
+TRANSLATIONS = {
+    'English': {
+        'Головна': 'Home', 'Чат': 'Chat', 'Файли': 'Files', 'Моніторинг': 'Monitoring',
+        'Інструменти': 'Tools', 'Команди': 'Commands', 'Стан комп’ютера': 'PC status',
+        'Поточні показники Windows': 'Current Windows metrics', 'Показники системи': 'System metrics',
+        'Навантаження процесора': 'Processor usage', 'Використання пам’яті': 'Memory usage',
+        'Системний накопичувач': 'System drive', 'Додатковий накопичувач': 'Secondary drive',
+        'Рекомендації JARVIS': 'JARVIS recommendations', 'Швидкий доступ': 'Quick access',
+        'Відкрити чат': 'Open chat', 'Знайти великі файли': 'Find large files',
+        'Оновити показники': 'Refresh metrics',
+        'Автоматичне оновлення кожні 5 секунд': 'Auto refresh every 5 seconds',
+        'Чат JARVIS': 'JARVIS chat',
+        'Локальні команди та необов’язковий ШІ через LM Studio': 'Local commands and optional LM Studio AI',
+        'Надіслати': 'Send', 'Великі файли': 'Large files', 'Моніторинг процесів': 'Process monitor',
+        'Інструменти': 'Tools', 'Нотатки': 'Notes', 'Зберегти нотатки': 'Save notes',
+        'Довідник команд': 'Command reference', 'Вставити в чат': 'Insert in chat',
+        'Функція': 'Function', 'Команда': 'Command', 'Розмір': 'Size', 'Шлях': 'Path', 'Дія': 'Action',
+        'Пошук ще не запускався': 'Search not started', 'Зупинити': 'Stop', 'У кошик': 'Move to bin',
+        'Знайти понад 500 МБ': 'Find files over 500 MB', 'Оновити список': 'Refresh list',
+        'Процес': 'Process', 'Старт': 'Start', 'Стоп': 'Stop', 'Таймер (хвилини):': 'Timer (minutes):',
+        'Вибери файл, щоб побачити його шлях.': 'Select a file to see its path.',
+        'СИСТЕМА  /  ОГЛЯД': 'SYSTEM / OVERVIEW',
+        'Показники оновлюються автоматично.': 'Metrics refresh automatically.',
+        'Перевір систему, щоб отримати рекомендації.': 'Scan your PC for recommendations.',
+        'JARVIS стежить за станом твого комп’ютера.': 'JARVIS monitors your PC.',
+        'Вітаю, бос! 👋': 'Welcome, boss! 👋', 'КОМАНДИ': 'COMMANDS', 'ГОТОВИЙ': 'READY',
+    },
+    'Polski': {
+        'Головна': 'Główna', 'Чат': 'Czat', 'Файли': 'Pliki', 'Моніторинг': 'Monitoring',
+        'Інструменти': 'Narzędzia', 'Команди': 'Polecenia', 'Стан комп’ютера': 'Stan komputera',
+        'Поточні показники Windows': 'Bieżące dane Windows', 'Показники системи': 'Parametry systemu',
+        'Навантаження процесора': 'Użycie procesora', 'Використання пам’яті': 'Użycie pamięci',
+        'Системний накопичувач': 'Dysk systemowy', 'Додатковий накопичувач': 'Dysk dodatkowy',
+        'Рекомендації JARVIS': 'Zalecenia JARVIS', 'Швидкий доступ': 'Szybki dostęp',
+        'Відкрити чат': 'Otwórz czat', 'Знайти великі файли': 'Znajdź duże pliki',
+        'Оновити показники': 'Odśwież dane',
+        'Автоматичне оновлення кожні 5 секунд': 'Odświeżanie co 5 sekund',
+        'Чат JARVIS': 'Czat JARVIS', 'Надіслати': 'Wyślij', 'Великі файли': 'Duże pliki',
+        'Моніторинг процесів': 'Monitor procesów', 'Нотатки': 'Notatki',
+        'Зберегти нотатки': 'Zapisz notatki', 'Довідник команд': 'Lista poleceń',
+        'Вставити в чат': 'Wstaw do czatu', 'Функція': 'Funkcja', 'Команда': 'Polecenie',
+        'Розмір': 'Rozmiar', 'Шлях': 'Ścieżka', 'Дія': 'Akcja', 'Зупинити': 'Zatrzymaj',
+        'У кошик': 'Do kosza', 'Старт': 'Start', 'Стоп': 'Stop',
+        'СИСТЕМА  /  ОГЛЯД': 'SYSTEM / PRZEGLĄD', 'Вітаю, бос! 👋': 'Witaj, szefie! 👋',
+    },
+    'Русский': {
+        'Головна': 'Главная', 'Чат': 'Чат', 'Файли': 'Файлы', 'Моніторинг': 'Мониторинг',
+        'Інструменти': 'Инструменты', 'Команди': 'Команды', 'Стан комп’ютера': 'Состояние компьютера',
+        'Поточні показники Windows': 'Текущие показатели Windows', 'Показники системи': 'Показатели системы',
+        'Навантаження процесора': 'Нагрузка процессора', 'Використання пам’яті': 'Использование памяти',
+        'Системний накопичувач': 'Системный диск', 'Додатковий накопичувач': 'Дополнительный диск',
+        'Рекомендації JARVIS': 'Рекомендации JARVIS', 'Швидкий доступ': 'Быстрый доступ',
+        'Відкрити чат': 'Открыть чат', 'Знайти великі файли': 'Найти большие файлы',
+        'Оновити показники': 'Обновить показатели',
+        'Автоматичне оновлення кожні 5 секунд': 'Автообновление каждые 5 секунд',
+        'Чат JARVIS': 'Чат JARVIS', 'Надіслати': 'Отправить', 'Великі файли': 'Большие файлы',
+        'Моніторинг процесів': 'Мониторинг процессов', 'Нотатки': 'Заметки',
+        'Зберегти нотатки': 'Сохранить заметки', 'Довідник команд': 'Список команд',
+        'Вставити в чат': 'Вставить в чат', 'Функція': 'Функция', 'Команда': 'Команда',
+        'Розмір': 'Размер', 'Шлях': 'Путь', 'Дія': 'Действие', 'Зупинити': 'Остановить',
+        'У кошик': 'В корзину', 'Старт': 'Старт', 'Стоп': 'Стоп',
+        'СИСТЕМА  /  ОГЛЯД': 'СИСТЕМА / ОБЗОР', 'Вітаю, бос! 👋': 'Привет, босс! 👋',
+    },
 }
 
+COMMAND_BOOK = [
+    ('Діагностика', 'проскануй пк'),
+    ('Статус системи', 'статус пк'),
+    ('Диски та пам’ять', 'вільне місце'),
+    ('Файли', 'знайди великі файли'),
+    ('Зупинити пошук', 'стоп пошук'),
+    ('Процеси', 'покажи процеси'),
+    ('Очищення', 'очисти пк'),
+    ('Таймер', 'таймер 5 хв'),
+    ('Стоп таймера', 'стоп таймер'),
+    ('Нотатки', 'відкрий нотатки'),
+    ('Зберегти нотатки', 'збережи нотатки'),
+    ('Головна', 'відкрий головну'),
+    ('Чат', 'відкрий чат'),
+    ('Інструменти', 'відкрий інструменти'),
+    ('Очистити чат', 'очисти чат'),
+    ('Час і дата', 'котра година'),
+    ('Журнал дій', 'відкрий лог'),
+    ('Підказка', 'допомога'),
+    ('ШІ (LM Studio)', '? Привіт, хто ти?'),
+]
 
-def version_tuple(text):
-    return tuple(int(part) for part in text.split("."))
+BG, PANEL, CARD, ACCENT, FG = '#0a1020', '#111e32', '#1a2a43', '#28baf4', '#edf6ff'
+LIMIT = 500 * 1024**2
+REPARSE = 0x400
+BLOCKED = {
+    'windows', 'program files', 'program files (x86)', 'programdata', 'appdata',
+    '$recycle.bin', 'system volume information', 'windowsapps', '.git', '.venv', 'node_modules',
+}
+SYSTEM_DRIVE = os.getenv('SystemDrive', 'C:').upper()
 
 
-def find_drives():
-    """Усі локальні диски (без флешок, CD та мережевих)."""
-    drives = []
-    for part in psutil.disk_partitions(all=False):
-        if os.name == "nt" and "fixed" not in part.opts.lower():
-            continue
-        drives.append(part.mountpoint)
-    return drives
+def gb(n: int) -> str:
+    return f'{n / 1024**3:.2f} ГБ'
 
 
-def disk_name(root):
-    return "Диск " + (root.rstrip("\\") or root)
-
-
-def block_reason(path, drives):
-    """Чому файл не можна прибрати в кошик. None означає, що можна."""
+def allowed_file(path: str) -> bool:
+    """Лише звичайні файли в особистих папках, без symlink/reparse."""
     try:
-        info = os.lstat(path)
-        attrs = getattr(info, "st_file_attributes", 0)
-        if not stat.S_ISREG(info.st_mode) or attrs & REPARSE_POINT:
-            return "це не звичайний файл"
-
-        resolved = Path(path).resolve(strict=True)
-        drive = resolved.drive.upper()
-
-        if drive not in {d.rstrip("\\").upper() for d in drives}:
-            return "диск не є локальним"
-
-        if any(p.lower() in BLOCKED_FOLDERS for p in resolved.parts[:-1]):
-            return "системна або програмна папка"
-
-        for name in USER_FOLDERS:
-            folder = Path.home() / name
-            if folder.exists() and resolved.is_relative_to(folder.resolve()):
-                return None
-
-        if drive == SYSTEM_DRIVE:
-            return "на системному диску дозволені лише особисті папки"
-
-        if resolved.suffix.lower() in BLOCKED_EXTENSIONS:
-            return "програмний або системний файл"
-
-        return None
-
-    except (OSError, RuntimeError):
-        return "файл недоступний"
+        p = Path(path)
+        st = p.lstat()
+        if not p.is_file() or p.is_symlink() or (getattr(st, 'st_file_attributes', 0) & REPARSE):
+            return False
+        resolved = p.resolve(strict=True)
+        if any(part.casefold() in BLOCKED for part in resolved.parts[:-1]):
+            return False
+        if resolved.suffix.lower() in {'.exe', '.dll', '.sys', '.msi', '.bat', '.cmd', '.ps1'}:
+            return False
+        home = Path.home()
+        roots = [home / x for x in ('Downloads', 'Desktop', 'Documents', 'Pictures', 'Videos', 'Music')]
+        return any(root.exists() and resolved.is_relative_to(root.resolve()) for root in roots)
+    except (OSError, ValueError, RuntimeError):
+        return False
 
 
 class Jarvis(ctk.CTk):
-
     def __init__(self):
         super().__init__()
-
-        self.title(f"JARVIS {VERSION} | Personal Assistant")
-        self.geometry("1120x740")
-        self.minsize(900, 620)
+        self.title('JARVIS')
+        self.geometry('1120x740')
+        self.minsize(800, 570)
         self.configure(fg_color=BG)
 
-        self.drives = find_drives()
-        self.events = queue.Queue()
+        self.setup_theme()
+
+        self.events: queue.Queue = queue.Queue()
+        self.results: list[tuple[int, str]] = []
+        self.busy = False
         self.cancel = threading.Event()
-        self.searching = False
-        self.ai_busy = False
-        self.listening = False
-        self.chat_history = []
-        self.results = []          # [(розмір, шлях), ...]
-        self.stats = {}
-        self.meters = {}
-        self.warned = set()
-        self.current_page = "home"
+        self.timer_end: float | None = None
+        self.pages: dict[str, ctk.CTkFrame] = {}
+        self.nav: dict[str, ctk.CTkButton] = {}
+        self.original_labels: dict[int, str] = {}
 
-        self.setup_style()
-        self.create_layout()
-        self.show_page("home")
+        try:
+            saved_lang = json.loads(LANG_FILE.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            saved_lang = 'Українська'
+        self.language = saved_lang if saved_lang in LANGS else 'Українська'
 
-        self.log("JARVIS", f"Версія {VERSION} готова до роботи.")
-        self.log("JARVIS", "Привіт, бос! Напиши 'допомога'.")
+        self.make_ui()
+        self.show('home')
+        self.set_language(self.language)
 
-        psutil.cpu_percent(None)   # перший замір завжди 0
-        self.after(100, self.process_events)
-        self.after(1000, self.refresh_stats)
-        self.after(3000, self.check_update)
-        self.after(5000, self.auto_refresh_processes)
+        self.after(100, self.poll)
+        self.after(1000, self.tick)
+        self.after(80, self.animate_ring)
+        self.after(1500, self.auto_refresh)
 
-    # ==============================
-    # ІНТЕРФЕЙС
-    # ==============================
+        self.say('JARVIS готовий. Напиши «допомога» або відкрий вкладку «Команди».')
+        self.protocol('WM_DELETE_WINDOW', self.close)
 
-    def setup_style(self):
+    def setup_theme(self):
         style = ttk.Style(self)
-        style.theme_use("clam")
-        # Без світлої рамки навколо таблиць
-        style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
-        row = tkfont.Font(font=("Segoe UI", 10)).metrics("linespace") + 10
+        style.theme_use('clam')
+
         style.configure(
-            "Treeview", background=PANEL, fieldbackground=PANEL,
-            foreground=TEXT, rowheight=row, borderwidth=0,
-            font=("Segoe UI", 10))
+            'Treeview',
+            background=PANEL,
+            fieldbackground=PANEL,
+            foreground=FG,
+            bordercolor='#23395a',
+            lightcolor='#23395a',
+            darkcolor='#23395a',
+            rowheight=30,
+            font=('Segoe UI', 11),
+        )
         style.configure(
-            "Treeview.Heading", background=CARD, foreground=TEXT,
-            relief="flat", font=("Segoe UI", 10, "bold"))
+            'Treeview.Heading',
+            background=CARD,
+            foreground=FG,
+            bordercolor='#23395a',
+            relief='flat',
+            font=('Segoe UI', 11, 'bold'),
+            padding=(8, 6),
+        )
         style.map(
-            "Treeview",
-            background=[("selected", ACCENT)],
-            foreground=[("selected", "white")])
+            'Treeview',
+            background=[('selected', '#087db5')],
+            foreground=[('selected', '#ffffff')],
+        )
+        style.map(
+            'Treeview.Heading',
+            background=[('active', '#243c60')],
+        )
 
-    def create_layout(self):
-        sidebar = ctk.CTkFrame(self, width=220, corner_radius=0,
-                               fg_color=PANEL)
-        sidebar.pack(side="left", fill="y")
-        sidebar.pack_propagate(False)
+    def make_ui(self):
+        side = ctk.CTkFrame(self, width=205, fg_color=PANEL, corner_radius=0)
+        side.pack(side='left', fill='y')
+        side.pack_propagate(False)
 
-        self.build_ring(sidebar)
-        ctk.CTkLabel(sidebar, text="JARVIS", text_color=TEXT,
-                     font=("Segoe UI", 26, "bold")).pack(pady=(4, 18))
+        self.make_ring(side)
+        ctk.CTkLabel(side, text='JARVIS', font=('Segoe UI', 27, 'bold'), text_color=ACCENT).pack(pady=(5, 8))
+        ctk.CTkLabel(side, text='PERSONAL ASSISTANT', text_color='#8da6c5').pack(pady=(0, 30))
 
-        main = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
-        main.pack(side="right", fill="both", expand=True)
+        body = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
+        body.pack(side='left', fill='both', expand=True)
 
-        self.nav_buttons = {}
-        self.pages = {}
+        nav_items = [
+            ('home', '⌂ Головна'),
+            ('chat', '▣ Чат'),
+            ('files', '▤ Файли'),
+            ('monitor', '▥ Моніторинг'),
+            ('tools', '✧ Інструменти'),
+            ('commands', '☷ Команди'),
+        ]
+        for key, title in nav_items:
+            btn = ctk.CTkButton(
+                side, text=title, anchor='w', height=46,
+                fg_color='transparent', hover_color=CARD,
+                command=lambda k=key: self.show(k),
+            )
+            btn.pack(fill='x', padx=12, pady=4)
+            self.nav[key] = btn
+            self.pages[key] = ctk.CTkFrame(body, fg_color=BG, corner_radius=0)
 
-        for key, label in [
-            ("home", "⌂  Головна"),
-            ("chat", "▣  Чат"),
-            ("clean", "◈  Очищення"),
-            ("monitor", "▥  Моніторинг"),
-            ("commands", "⚙  Налаштування"),
-        ]:
-            button = ctk.CTkButton(
-                sidebar, text=label, height=46, anchor="w",
-                fg_color="transparent", hover_color=CARD, text_color=TEXT,
-                font=("Segoe UI", 14),
-                command=lambda k=key: self.show_page(k))
-            button.pack(fill="x", padx=12, pady=4)
-            self.nav_buttons[key] = button
-            self.pages[key] = ctk.CTkFrame(main, fg_color=BG, corner_radius=0)
+        self.status = ctk.CTkLabel(side, text='● ГОТОВИЙ', text_color='#40d7a6')
+        self.status.pack(side='bottom', pady=25)
 
-        self.status_label = ctk.CTkLabel(
-            sidebar, text="● ONLINE", text_color=GREEN,
-            font=("Segoe UI", 12, "bold"))
-        self.status_label.pack(side="bottom", pady=25)
+        self.language_menu = ctk.CTkOptionMenu(side, values=LANGS, command=self.set_language, width=178)
+        self.language_menu.set(self.language)
+        self.language_menu.pack(side='bottom', pady=(0, 12))
 
-        self.build_home()
-        self.build_chat()
-        self.build_clean()
-        self.build_monitor()
-        self.build_commands()
+        self.language_title = ctk.CTkLabel(side, text='🌐 Мова / Language', text_color='#b9c9dc')
+        self.language_title.pack(side='bottom', pady=(0, 4))
 
-    def build_ring(self, parent):
-        """Кільце стану: що більше навантажений CPU, то швидше крутиться."""
-        s = max(1.0, parent.winfo_fpixels("1i") / 96)
-        size = int(110 * s)
-        self.ring = tk.Canvas(parent, width=size, height=size, bg=PANEL,
-                              highlightthickness=0)
-        self.ring.pack(pady=(22, 0))
-        self.ring_arcs = []
-        for pad, width, color, extent, speed in (
-                (8, 3, BLUE, 100, 1.0),
-                (22, 5, VIOLET, 70, -1.6),
-                (37, 3, GREEN, 210, 2.2)):
-            box = (pad * s, pad * s, size - pad * s, size - pad * s)
-            self.ring.create_oval(*box, outline=LINE, width=width * s)
-            arc = self.ring.create_arc(*box, start=0, extent=extent,
-                                       style="arc", outline=color,
-                                       width=width * s)
-            self.ring_arcs.append([arc, 0.0, speed])
-        self.spin()
+        self.home_ui()
+        self.chat_ui()
+        self.files_ui()
+        self.monitor_ui()
+        self.tools_ui()
+        self.commands_ui()
 
-    def spin(self):
-        load = self.stats.get("CPU", (0, ""))[0]
-        for item in self.ring_arcs:
-            item[1] = (item[1] + item[2] * (2 + load / 10)) % 360
-            self.ring.itemconfigure(item[0], start=item[1])
-        self.after(40, self.spin)
+    def make_ring(self, parent):
+        self.ring = tk.Canvas(parent, width=150, height=150, bg=PANEL, highlightthickness=0)
+        self.ring.pack(pady=(20, 0))
+        self.ring_items = []
+        for pad, color, extent, speed in [(10, ACCENT, 130, 2), (25, '#a78bfa', 90, -3), (41, '#40d7a6', 210, 1)]:
+            self.ring.create_oval(pad, pad, 150 - pad, 150 - pad, outline='#294563', width=3)
+            item = self.ring.create_arc(
+                pad, pad, 150 - pad, 150 - pad,
+                start=0, extent=extent, style='arc', outline=color, width=4,
+            )
+            self.ring_items.append([item, 0, speed])
+        self.ring.create_text(75, 75, text='J', font=('Segoe UI', 27, 'bold'), fill=FG)
 
-    def title_label(self, parent, title, subtitle):
-        ctk.CTkLabel(parent, text=title, text_color=TEXT,
-                     font=("Segoe UI", 28, "bold")
-                     ).pack(anchor="w", padx=28, pady=(25, 4))
-        ctk.CTkLabel(parent, text=subtitle, text_color=MUTED,
-                     font=("Segoe UI", 13)
-                     ).pack(anchor="w", padx=28, pady=(0, 16))
+    def animate_ring(self):
+        try:
+            for item in self.ring_items:
+                item[1] = (item[1] + item[2]) % 360
+                self.ring.itemconfigure(item[0], start=item[1])
+            if self.winfo_exists():
+                self.after(80, self.animate_ring)
+        except tk.TclError:
+            pass
 
-    def button(self, parent, text, command, width=140):
-        return ctk.CTkButton(
-            parent, text=text, command=command, height=40, width=width,
-            fg_color=ACCENT, hover_color=LINE, corner_radius=12,
-            font=("Segoe UI", 13, "bold"))
+    def heading(self, parent, title: str, subtitle: str):
+        ctk.CTkLabel(parent, text=title, font=('Segoe UI', 27, 'bold'), text_color=FG).pack(anchor='w', padx=24, pady=(22, 2))
+        ctk.CTkLabel(parent, text=subtitle, text_color='#a0b6cf').pack(anchor='w', padx=24, pady=(0, 16))
 
-    def table(self, parent, columns, **options):
-        """Таблиця зі смугою прокрутки. columns: (ключ, назва, ширина)."""
-        frame = ctk.CTkFrame(parent, fg_color=PANEL)
-        tree = ttk.Treeview(
-            frame, columns=[c[0] for c in columns], show="headings", **options)
-        for key, title, width in columns:
-            tree.heading(key, text=title, anchor="w")
-            tree.column(key, width=width, stretch=key == columns[-1][0])
-        scrollbar = ctk.CTkScrollbar(frame, command=tree.yview)
-        tree.configure(yscrollcommand=scrollbar.set)
-        scrollbar.pack(side="right", fill="y", padx=(0, 4), pady=8)
-        tree.pack(side="left", fill="both", expand=True, padx=8, pady=8)
-        return frame, tree
+    def btn(self, parent, text: str, command):
+        return ctk.CTkButton(parent, text=text, command=command, fg_color='#087db5', hover_color='#075b84', height=40)
 
-    def show_page(self, name):
+    def set_language(self, language: str):
+        if language not in LANGS:
+            return
+        self.language = language
+        try:
+            LANG_FILE.write_text(json.dumps(language, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
+
+        mapping = TRANSLATIONS.get(language, {})
+
+        def walk(widget):
+            for child in widget.winfo_children():
+                if isinstance(child, (ctk.CTkLabel, ctk.CTkButton)):
+                    wid = id(child)
+                    if wid not in self.original_labels:
+                        self.original_labels[wid] = child.cget('text')
+                    text = self.original_labels[wid]
+                    for uk, target in sorted(mapping.items(), key=lambda x: -len(x[0])):
+                        text = text.replace(uk, target)
+                    try:
+                        child.configure(text=text)
+                    except (ValueError, tk.TclError):
+                        pass
+                walk(child)
+
+        walk(self)
+        self.language_title.configure(text={
+            'Українська': '🌐 Мова / Language',
+            'English': '🌐 Language',
+            'Polski': '🌐 Język',
+            'Русский': '🌐 Язык',
+        }[language])
+
+    def show(self, name: str):
         for page in self.pages.values():
             page.pack_forget()
-        self.pages[name].pack(fill="both", expand=True)
-        self.current_page = name
+        self.pages[name].pack(fill='both', expand=True)
+        for key, button in self.nav.items():
+            button.configure(fg_color=CARD if key == name else 'transparent')
 
-        for key, button in self.nav_buttons.items():
-            button.configure(
-                fg_color=ACCENT if key == name else "transparent",
-                text_color="white" if key == name else TEXT)
+    def home_ui(self):
+        p = self.pages['home']
+        content = ctk.CTkScrollableFrame(p, fg_color=BG, corner_radius=0)
+        content.pack(fill='both', expand=True, padx=12, pady=8)
 
-        if name == "monitor":
-            self.refresh_processes()
+        hero = ctk.CTkFrame(content, fg_color='#14253d', corner_radius=20, border_width=1, border_color='#294563')
+        hero.pack(fill='x', padx=12, pady=(10, 14))
+        ctk.CTkLabel(hero, text='СИСТЕМА  /  ОГЛЯД', font=('Segoe UI', 11, 'bold'), text_color='#53d4ff').pack(anchor='w', padx=24, pady=(18, 4))
+        ctk.CTkLabel(hero, text='Вітаю, бос! 👋', font=('Segoe UI', 29, 'bold'), text_color=FG).pack(anchor='w', padx=24)
+        ctk.CTkLabel(hero, text='JARVIS стежить за станом твого комп’ютера.', font=('Segoe UI', 13), text_color='#a9c2de').pack(anchor='w', padx=24, pady=(3, 16))
 
-    # ==============================
-    # ГОЛОВНА
-    # ==============================
+        row = ctk.CTkFrame(hero, fg_color='transparent')
+        row.pack(fill='x', padx=24, pady=(0, 20))
+        self.btn(row, '↻  Оновити показники', self.scan).pack(side='left', padx=(0, 10))
+        self.btn(row, '▤  Знайти великі файли', lambda: (self.show('files'), self.search())).pack(side='left')
 
-    def build_home(self):
-        page = self.pages["home"]
-        header = ctk.CTkFrame(page, fg_color="transparent")
-        header.pack(fill="x", padx=28, pady=(24, 10))
-        self.greeting = ctk.CTkLabel(header, text="", text_color=TEXT,
-                                     font=("Segoe UI", 30, "bold"))
-        self.greeting.pack(side="left")
-        self.clock = ctk.CTkLabel(header, text="", text_color=BLUE,
-                                  font=("Segoe UI Light", 30))
-        self.clock.pack(side="right")
+        section = ctk.CTkFrame(content, fg_color='transparent')
+        section.pack(fill='x', padx=12, pady=(3, 3))
+        ctk.CTkLabel(section, text='Показники системи', font=('Segoe UI', 20, 'bold'), text_color=FG).pack(side='left')
+        ctk.CTkLabel(section, text='Автоматичне оновлення кожні 5 секунд', font=('Segoe UI', 11), text_color='#829bb9').pack(side='right')
 
-        actions = ctk.CTkFrame(page, fg_color="transparent")
-        actions.pack(fill="x", padx=28, pady=(0, 8))
-        self.button(actions, "🔍 Знайти великі файли",
-                    lambda: (self.show_page("clean"), self.start_search()),
-                    210).pack(side="left", padx=(0, 8))
-        self.button(actions, "📊 Програми",
-                    lambda: self.show_page("monitor")).pack(side="left")
-
-        container = ctk.CTkScrollableFrame(page, fg_color="transparent")
-        container.pack(fill="both", expand=True, padx=20, pady=(0, 10))
-        container.grid_columnconfigure((0, 1), weight=1, uniform="cards")
-
-        names = ["CPU", "RAM"] + [disk_name(d) for d in self.drives]
-
-        for i, name in enumerate(names):
-            color = {"CPU": BLUE, "RAM": VIOLET}.get(name, GREEN)
-            card = ctk.CTkFrame(container, fg_color=CARD, corner_radius=18,
-                                border_width=1, border_color=LINE)
-            card.grid(row=i // 2, column=i % 2, padx=8, pady=8,
-                      sticky="nsew")
-            ctk.CTkLabel(card, text="●  " + name, text_color=color,
-                         font=("Segoe UI", 15, "bold")
-                         ).pack(anchor="w", padx=20, pady=(14, 0))
-            value = ctk.CTkLabel(card, text="-- %", text_color=TEXT,
-                                 font=("Segoe UI", 42, "bold"))
-            value.pack(anchor="w", padx=20)
-            detail = ctk.CTkLabel(card, text="", text_color=MUTED,
-                                  font=("Segoe UI", 12))
-            detail.pack(anchor="w", padx=20)
-            bar = ctk.CTkProgressBar(card, height=10, progress_color=color,
-                                     fg_color=LINE)
-            bar.pack(fill="x", padx=20, pady=(8, 16))
+        grid = ctk.CTkFrame(content, fg_color='transparent')
+        grid.pack(fill='x', padx=5)
+        self.meters = {}
+        descriptors = [
+            ('CPU', '⚙', '#38bdf8', 'Навантаження процесора'),
+            ('RAM', '▥', '#b49bff', 'Використання пам’яті'),
+            ('Диск C', '▣', '#40d6b2', 'Системний накопичувач'),
+            ('Диск D', '▣', '#ffcb77', 'Додатковий накопичувач'),
+        ]
+        for i, (label, icon, color, detail) in enumerate(descriptors):
+            grid.grid_columnconfigure(i % 2, weight=1, uniform='metrics')
+            card = ctk.CTkFrame(grid, fg_color=CARD, corner_radius=17, border_width=1, border_color='#2a405e')
+            card.grid(row=i // 2, column=i % 2, padx=7, pady=7, sticky='nsew')
+            top = ctk.CTkFrame(card, fg_color='transparent')
+            top.pack(fill='x', padx=20, pady=(16, 2))
+            ctk.CTkLabel(top, text=icon, font=('Segoe UI', 19), text_color=color).pack(side='left', padx=(0, 9))
+            ctk.CTkLabel(top, text=label, font=('Segoe UI', 15, 'bold'), text_color=FG).pack(side='left')
+            val = ctk.CTkLabel(card, text='—', font=('Segoe UI', 32, 'bold'), text_color=FG)
+            val.pack(anchor='w', padx=20, pady=(1, 0))
+            ctk.CTkLabel(card, text=detail, font=('Segoe UI', 11), text_color='#9bb1ce').pack(anchor='w', padx=20, pady=(0, 11))
+            bar = ctk.CTkProgressBar(card, height=9, corner_radius=5, fg_color='#30415b', progress_color=color)
+            bar.pack(fill='x', padx=20, pady=(0, 19))
             bar.set(0)
-            graph = None
-            if name in ("CPU", "RAM"):
-                # Історія навантаження приблизно за 2 хвилини
-                graph = tk.Canvas(card, height=56, width=100, bg=CARD,
-                                  highlightthickness=0)
-                graph.pack(fill="x", padx=20, pady=(0, 16))
-            self.meters[name] = (value, bar, detail, graph,
-                                 deque(maxlen=60), color)
-        self.tick()
-
-    def tick(self):
-        hour = time.localtime().tm_hour
-        if hour < 5:
-            hello = "Доброї ночі, бос"
-        elif hour < 12:
-            hello = "Доброго ранку, бос"
-        elif hour < 18:
-            hello = "Добрий день, бос"
-        else:
-            hello = "Добрий вечір, бос"
-        self.greeting.configure(text=hello)
-        self.clock.configure(text=time.strftime("%H:%M"))
-        self.after(1000, self.tick)
-
-    @staticmethod
-    def draw_graph(canvas, history, color):
-        canvas.delete("all")
-        width, height = canvas.winfo_width(), canvas.winfo_height()
-        if width < 10:
-            return
-        for part in (0.02, 0.5, 0.98):
-            canvas.create_line(0, height * part, width, height * part,
-                               fill=LINE)
-        if len(history) < 2:
-            return
-        step = width / (history.maxlen - 1)
-        start = width - step * (len(history) - 1)
-        points = []
-        for i, percent in enumerate(history):
-            points += [start + i * step,
-                       height - 3 - percent / 100 * (height - 6)]
-        canvas.create_line(*points, fill=color, width=2)
-
-    def update_meter(self, name, percent, detail):
-        value, bar, info, graph, history, color = self.meters[name]
-        if percent >= 90:
-            color = RED
-        value.configure(text=f"{percent:.0f}%",
-                        text_color=RED if percent >= 90 else TEXT)
-        bar.configure(progress_color=color)
-        bar.set(max(0, min(1, percent / 100)))
-        info.configure(text=detail)
-        history.append(percent)
-        if graph:
-            self.draw_graph(graph, history, color)
-        self.stats[name] = (percent, detail)
-
-    def refresh_stats(self):
-        try:
-            memory = psutil.virtual_memory()
-            self.update_meter(
-                "CPU", psutil.cpu_percent(None),
-                f"{psutil.cpu_count()} потоків")
-            self.update_meter(
-                "RAM", memory.percent,
-                f"вільно {memory.available / GB:.1f} "
-                f"з {memory.total / GB:.1f} ГБ")
-
-            for root in self.drives:
-                name = disk_name(root)
-                try:
-                    usage = psutil.disk_usage(root)
-                except OSError:
-                    self.meters[name][2].configure(text="диск недоступний")
-                    continue
-
-                self.update_meter(
-                    name, usage.percent,
-                    f"вільно {usage.free / GB:.1f} "
-                    f"з {usage.total / GB:.1f} ГБ")
-
-                if usage.percent >= 90 and name not in self.warned:
-                    self.warned.add(name)
-                    self.log("JARVIS", f"Увага! {name} майже заповнений.")
-        finally:
-            self.after(2000, self.refresh_stats)
-
-    def report_status(self):
-        if not self.stats:
-            self.log("JARVIS", "Ще збираю дані, спробуй за секунду.")
-            return
-        lines = [f"{name}: {percent:.0f}% ({detail})"
-                 for name, (percent, detail) in self.stats.items()]
-        self.log("JARVIS", "Стан системи:\n" + "\n".join(lines))
-
-    # ==============================
-    # ЧАТ
-    # ==============================
-
-    def build_chat(self):
-        page = self.pages["chat"]
-        self.title_label(page, "Чат із JARVIS",
-                         "Керуй помічником українською мовою")
-
-        bottom = ctk.CTkFrame(page, fg_color="transparent")
-        bottom.pack(side="bottom", fill="x", padx=28, pady=20)
-
-        chips = ctk.CTkFrame(page, fg_color="transparent")
-        chips.pack(side="bottom", fill="x", padx=28)
-        for title, command in (
-                ("Стан ПК", "проскануй пк"),
-                ("Великі файли", "знайди великі файли"),
-                ("YouTube", "відкрий ютуб"),
-                ("Таймер 5 хв", "таймер 5 хв"),
-                ("Сховище", "відкрий сховище")):
-            ctk.CTkButton(
-                chips, text=title, width=100, height=32, corner_radius=16,
-                fg_color=CARD, hover_color=ACCENT, border_width=1,
-                border_color=LINE, text_color=TEXT,
-                command=lambda c=command: self.run_command(c)
-            ).pack(side="left", padx=(0, 8))
-
-        self.chat_box = ctk.CTkTextbox(
-            page, fg_color=PANEL, text_color=TEXT, font=("Segoe UI", 14),
-            corner_radius=16, border_width=1, border_color=LINE, wrap="word", state="disabled")
-        self.chat_box.pack(fill="both", expand=True, padx=28, pady=10)
-        self.chat_box.tag_config("JARVIS", foreground=BLUE)
-        self.chat_box.tag_config("ТИ", foreground=GREEN)
-
-        self.chat_entry = ctk.CTkEntry(
-            bottom, placeholder_text="Напиши команду...", height=45,
-            font=("Segoe UI", 13), fg_color=PANEL, border_color=LINE,
-            text_color=TEXT, corner_radius=14)
-        self.chat_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
-        self.chat_entry.bind("<Return>", lambda e: self.handle_command())
-
-        self.button(bottom, "Надіслати",
-                    self.handle_command).pack(side="right")
-        self.button(bottom, "🎤", self.listen, 50).pack(
-            side="right", padx=(0, 8))
-
-    def run_command(self, command):
-        self.chat_entry.delete(0, "end")
-        self.chat_entry.insert(0, command)
-        self.handle_command()
-
-    def log(self, author, text):
-        self.chat_box.configure(state="normal")
-        stamp = time.strftime("%H:%M")
-        self.chat_box.insert("end", f"\n{author}   {stamp}\n", author)
-        self.chat_box.insert("end", f"{text}\n")
-        self.chat_box.see("end")
-        self.chat_box.configure(state="disabled")
-
-    # ==============================
-    # ОЧИЩЕННЯ
-    # ==============================
-
-    def build_clean(self):
-        page = self.pages["clean"]
-        self.title_label(page, "Пошук великих файлів",
-                         "Шукає на всіх локальних дисках або на вибраному")
-
-        row1 = ctk.CTkFrame(page, fg_color="transparent")
-        row1.pack(fill="x", padx=28, pady=4)
-
-        self.drive_menu = ctk.CTkOptionMenu(
-            row1, width=130, height=40, fg_color=ACCENT, button_color=ACCENT,
-            values=[ALL_DRIVES] + [disk_name(d) for d in self.drives])
-        self.drive_menu.pack(side="left", padx=(0, 8))
-
-        self.size_menu = ctk.CTkOptionMenu(
-            row1, width=110, height=40, fg_color=ACCENT, button_color=ACCENT, values=list(SIZE_OPTIONS))
-        self.size_menu.set("500 МБ")
-        self.size_menu.pack(side="left", padx=(0, 8))
-
-        self.search_button = self.button(row1, "🔍 Знайти", self.start_search)
-        self.search_button.pack(side="left", padx=(0, 8))
-
-        self.stop_button = self.button(row1, "Стоп", self.stop_search, 90)
-        self.stop_button.pack(side="left")
-        self.stop_button.configure(state="disabled")
-
-        row2 = ctk.CTkFrame(page, fg_color="transparent")
-        row2.pack(fill="x", padx=28, pady=4)
-
-        self.button(row2, "📂 Показати в папці",
-                    self.open_folder, 180).pack(side="left", padx=(0, 8))
-        self.trash_button = self.button(row2, "🗑️ У кошик",
-                                        self.delete_selected)
-        self.trash_button.pack(side="left")
-        self.trash_button.configure(fg_color="#9F1239",
-                                    hover_color="#881337")
-
-        self.file_status = ctk.CTkLabel(
-            page, text="Пошук ще не запускався.", text_color=MUTED)
-        self.file_status.pack(anchor="w", padx=28, pady=4)
-
-        self.file_details = ctk.CTkLabel(
-            page, text="Вибери файл, щоб побачити його шлях.",
-            text_color=MUTED, fg_color=PANEL, corner_radius=8,
-            height=80, anchor="w", justify="left", wraplength=620)
-        self.file_details.pack(side="bottom", fill="x", padx=28, pady=(0, 16))
-
-        frame, self.file_tree = self.table(page, [
-            ("size", "Розмір", 90),
-            ("status", "Кошик", 100),
-            ("path", "Файл", 400),
-        ], selectmode="browse")
-        frame.pack(fill="both", expand=True, padx=28, pady=8)
-        self.file_tree.bind("<<TreeviewSelect>>", self.on_file_select)
-        self.file_tree.tag_configure("odd", background=CARD)
-        self.file_tree.tag_configure("locked", foreground=MUTED)
-
-    def show_results(self):
-        self.file_tree.delete(*self.file_tree.get_children())
-        for index, (size, path) in enumerate(self.results):
-            locked = block_reason(path, self.drives)
-            status = "🔒 захищено" if locked else "✓ можна"
-            tags = (("locked",) if locked else ()) + (
-                ("odd",) if index % 2 else ())
-            self.file_tree.insert(
-                "", "end", iid=str(index),
-                tags=tags, values=(f"{size / GB:.2f} ГБ", status, path))
-        self.file_details.configure(
-            text="Вибери файл, щоб побачити його шлях.")
-
-    def selected_file(self):
-        selection = self.file_tree.selection()
-        return self.results[int(selection[0])] if selection else None
-
-    def on_file_select(self, event=None):
-        item = self.selected_file()
-        if not item:
-            return
-        size, path = item
-        reason = block_reason(path, self.drives)
-        state = f"заблоковано ({reason})" if reason else "дозволено"
-        self.file_details.configure(
-            text=f"  {path}\n  Розмір: {size / GB:.2f} ГБ\n"
-                 f"  Переміщення в кошик: {state}")
-
-    def open_folder(self):
-        item = self.selected_file()
-        if not item:
-            messagebox.showinfo("JARVIS", "Спочатку вибери файл.")
-            return
-        if not os.path.exists(item[1]):
-            messagebox.showerror("JARVIS", "Файл більше недоступний.")
-            return
-        subprocess.Popen(f'explorer /select,"{os.path.normpath(item[1])}"')
-
-    # ==============================
-    # ПОШУК
-    # ==============================
-
-    def set_searching(self, searching):
-        self.searching = searching
-        self.status_label.configure(
-            text="● SEARCHING" if searching else "● ONLINE",
-            text_color=BLUE if searching else GREEN)
-        state = "disabled" if searching else "normal"
-        self.search_button.configure(state=state)
-        self.trash_button.configure(state=state)
-        self.stop_button.configure(
-            state="normal" if searching else "disabled")
-
-    def start_search(self):
-        if self.searching:
-            return
-
-        choice = self.drive_menu.get()
-        roots = [d for d in self.drives
-                 if choice in (ALL_DRIVES, disk_name(d))]
-        min_size = SIZE_OPTIONS[self.size_menu.get()]
-
-        self.results = []
-        self.show_results()
-        self.cancel.clear()
-        self.set_searching(True)
-        self.file_status.configure(text="Починаю пошук...")
-
-        threading.Thread(target=self.search_worker,
-                         args=(roots, min_size), daemon=True).start()
-
-    def stop_search(self):
-        if self.searching:
-            self.cancel.set()
-            self.file_status.configure(text="Зупиняю пошук...")
-
-    @staticmethod
-    def can_enter(path, name):
-        if name.lower() in SKIP_IN_SEARCH:
-            return False
-        try:
-            info = os.lstat(path)
-        except OSError:
-            return False
-        return not (stat.S_ISLNK(info.st_mode)
-                    or getattr(info, "st_file_attributes", 0) & REPARSE_POINT)
-
-    def search_worker(self, roots, min_size):
-        # Фоновий потік: інтерфейс напряму не чіпаємо, лише черга подій
-        top = []
-        checked = 0
-        last_report = time.monotonic()
-
-        try:
-            for root in roots:
-                for folder, dirs, names in os.walk(root):
-                    if self.cancel.is_set():
-                        break
-
-                    dirs[:] = [d for d in dirs if self.can_enter(
-                        os.path.join(folder, d), d)]
-
-                    for name in names:
-                        path = os.path.join(folder, name)
-                        try:
-                            info = os.lstat(path)
-                        except OSError:
-                            continue
-
-                        checked += 1
-                        if (stat.S_ISREG(info.st_mode)
-                                and info.st_size >= min_size):
-                            item = (info.st_size, path)
-                            if len(top) < MAX_RESULTS:
-                                heapq.heappush(top, item)
-                            else:
-                                heapq.heappushpop(top, item)
-
-                    if time.monotonic() - last_report > 0.5:
-                        last_report = time.monotonic()
-                        self.events.put((
-                            "progress",
-                            f"{disk_name(root)}: перевірено {checked} "
-                            f"файлів, великих: {len(top)}"))
-
-            self.events.put(("search_done", sorted(top, reverse=True)))
-
-        except Exception as error:
-            self.events.put(("error", str(error)))
-
-    def process_events(self):
-        try:
-            while True:
-                event, data = self.events.get_nowait()
-
-                if event == "progress":
-                    self.file_status.configure(text=data)
-                elif event == "search_done":
-                    self.finish_search(data)
-                elif event == "ai":
-                    answer, messages = data
-                    self.ai_busy = False
-                    if messages:
-                        self.chat_history = (messages + [
-                            {"role": "assistant", "content": answer}])[-6:]
-                    self.log("JARVIS", answer)
-                elif event == "voice":
-                    ok, text = data
-                    self.listening = False
-                    self.status_label.configure(
-                        text="● ONLINE", text_color=GREEN)
-                    if ok:
-                        self.run_command(re.sub(
-                            r"^(джарвіс|jarvis)[,\s]*", "", text,
-                            flags=re.IGNORECASE))
-                    else:
-                        self.log("JARVIS", text)
-                elif event == "update":
-                    self.offer_update(*data)
-                elif event == "update_error":
-                    self.log("JARVIS", f"Не вдалося перевірити "
-                                       f"оновлення: {data}")
-                elif event == "error":
-                    self.set_searching(False)
-                    self.log("JARVIS", f"Помилка: {data}")
-        except queue.Empty:
-            pass
-        finally:
-            self.after(100, self.process_events)
-
-    def finish_search(self, results):
-        self.results = results
-        self.show_results()
-        self.set_searching(False)
-
-        word = "зупинено" if self.cancel.is_set() else "завершено"
-        text = f"Пошук {word}. Файлів у списку: {len(results)}."
-        self.file_status.configure(text=text)
-        self.log("JARVIS", text)
-
-    # ==============================
-    # ВИДАЛЕННЯ
-    # ==============================
-
-    def delete_selected(self):
-        if self.searching:
-            return
-
-        item = self.selected_file()
-        if not item:
-            messagebox.showinfo("JARVIS", "Спочатку вибери файл зі списку.")
-            return
-
-        size, path = item
-        reason = block_reason(path, self.drives)
-        if reason:
-            messagebox.showwarning(
-                "Захист JARVIS", f"Файл не можна прибрати: {reason}.")
-            return
-
-        confirm = messagebox.askyesno(
-            "Підтвердження",
-            f"Перемістити файл у кошик?\n\n{path}\n\n"
-            f"Розмір: {size / GB:.2f} ГБ\n\n"
-            "УВАГА: якщо файл більший за ліміт кошика або кошик "
-            "вимкнено, Windows може видалити його НАЗАВЖДИ.",
-            icon="warning", default="no")
-        if not confirm:
-            return
-
-        # Повторна перевірка безпосередньо перед дією
-        try:
-            changed = os.path.getsize(path) != size
-        except OSError:
-            changed = True
-
-        if changed or block_reason(path, self.drives):
-            messagebox.showwarning(
-                "JARVIS", "Файл змінився або зник. Повтори пошук.")
-            return
-
-        try:
-            send2trash(os.path.normpath(path))
-        except Exception as error:
-            messagebox.showerror("Помилка", str(error))
-            return
-
-        self.results.remove(item)
-        self.show_results()
-        self.file_status.configure(
-            text="Файл прибрано. Місце звільниться після очищення кошика.")
-        self.log("JARVIS", f"Переміщено в кошик: {path}")
-
-    # ==============================
-    # ОНОВЛЕННЯ
-    # ==============================
-
-    def check_update(self, manual=False):
-        if not UPDATE_URL.startswith("https://"):
-            if manual:
-                self.log("JARVIS", "Спочатку впиши посилання в UPDATE_URL.")
-            return
-        threading.Thread(target=self.update_worker,
-                         args=(manual,), daemon=True).start()
-
-    def update_worker(self, manual):
-        try:
-            with urllib.request.urlopen(UPDATE_URL, timeout=10) as response:
-                code = response.read()
-            text = code.decode("utf-8-sig")
-            match = re.search(r'^VERSION = "(\d+(?:\.\d+)*)"', text, re.M)
-            if not match:
-                raise ValueError("у завантаженому файлі немає VERSION")
-            compile(text, "jarvis.py", "exec")  # відсіює зламаний файл
-            self.events.put(("update", (match[1], code, manual)))
-        except Exception as error:
-            if manual:
-                self.events.put(("update_error", str(error)))
-
-    def offer_update(self, new, code, manual):
-        if version_tuple(new) <= version_tuple(VERSION):
-            if manual:
-                self.log("JARVIS", f"У тебе найновіша версія: {VERSION}.")
-            return
-
-        if not messagebox.askyesno(
-                "Оновлення",
-                f"Є версія {new} (зараз {VERSION}).\n"
-                "Встановити й перезапустити?"):
-            return
-
-        script = Path(__file__).resolve()
-        try:
-            # Стара версія лишається у jarvis.py.bak
-            shutil.copy2(script, script.with_name(script.name + ".bak"))
-            temp = script.with_name(script.name + ".tmp")
-            temp.write_bytes(code)
-            os.replace(temp, script)
-            subprocess.Popen([sys.executable, str(script)])
-        except OSError as error:
-            messagebox.showerror("Помилка оновлення", str(error))
-            return
-
-        self.after(200, self.destroy)
-
-    # ==============================
-    # МОНІТОРИНГ
-    # ==============================
-
-    def build_monitor(self):
-        page = self.pages["monitor"]
-        self.title_label(page, "Моніторинг",
-                         "Які програми займають найбільше пам'яті")
-        frame, self.process_tree = self.table(page, [
-            ("memory", "Пам'ять (приблизно)", 180),
-            ("name", "Програма", 300),
-        ])
-        frame.pack(fill="both", expand=True, padx=28, pady=(0, 20))
-
-    def refresh_processes(self):
-        usage = {}
-        for process in psutil.process_iter(["name", "memory_info"]):
-            memory = process.info["memory_info"]
-            if memory:
-                name = process.info["name"] or "?"
-                usage[name] = usage.get(name, 0) + memory.rss
-
-        self.process_tree.delete(*self.process_tree.get_children())
-        for name, size in heapq.nlargest(
-                15, usage.items(), key=lambda item: item[1]):
-            self.process_tree.insert(
-                "", "end", values=(f"{size / 1024 ** 2:.0f} МБ", name))
-
-    def auto_refresh_processes(self):
-        try:
-            if self.current_page == "monitor":
-                self.refresh_processes()
-        finally:
-            self.after(5000, self.auto_refresh_processes)
-
-    # ==============================
-    # КОМАНДИ
-    # ==============================
-
-    def build_commands(self):
-        page = self.pages["commands"]
-        self.title_label(page, "Довідник команд",
-                         "Двічі клацни команду, щоб вставити її в чат")
-
-        options = ctk.CTkFrame(page, fg_color="transparent")
-        options.pack(side="bottom", fill="x", padx=28, pady=(0, 20))
-        ctk.CTkLabel(options, text="Тема", text_color=MUTED
-                     ).pack(side="left", padx=(0, 8))
-        menu = ctk.CTkOptionMenu(
-            options, values=list(THEMES), command=self.set_theme,
-            fg_color=ACCENT, button_color=ACCENT)
-        menu.set(THEME)
-        menu.pack(side="left", padx=(0, 24))
-        self.autostart = ctk.CTkSwitch(
-            options, text="Запускати разом з Windows", text_color=TEXT,
-            progress_color=ACCENT, command=self.toggle_autostart)
-        if STARTUP.exists():
-            self.autostart.select()
-        self.autostart.pack(side="left")
-
-        frame, self.commands_table = self.table(page, [
-            ("action", "Функція", 200),
-            ("command", "Команда", 350),
-        ])
-        frame.pack(fill="both", expand=True, padx=28, pady=(0, 20))
-
-        for row in [
-            ("Стан ПК і дисків", "проскануй пк"),
-            ("Пошук на всіх дисках", "знайди великі файли"),
-            ("Пошук на диску C", "знайди великі файли на диску C"),
-            ("Пошук на диску D", "знайди великі файли на диску D"),
-            ("Зупинити пошук", "стоп"),
-            ("Очищення", "очисти пк"),
-            ("Привітання", "привіт"),
-            ("Сайт", "відкрий ютуб"),
-            ("Програма", "відкрий калькулятор"),
-            ("Місце на диску", "відкрий сховище"),
-            ("Пошук в інтернеті", "загугли погода"),
-            ("Таймер", "таймер 5 хв"),
-            ("Нагадування", "нагадай через 10 хв випити води"),
-            ("Час", "котра година"),
-            ("Питання до ШІ", "? що таке чорна діра"),
-            ("Оновити програму", "онови"),
-            ("Довідка", "допомога"),
-        ]:
-            self.commands_table.insert("", "end", values=row)
-
-        self.commands_table.bind("<Double-1>", lambda e: self.use_command())
-
-    def use_command(self):
-        selection = self.commands_table.selection()
+            self.meters[label] = (val, bar)
+
+        lower = ctk.CTkFrame(content, fg_color='transparent')
+        lower.pack(fill='x', padx=12, pady=(12, 12))
+        lower.grid_columnconfigure(0, weight=3)
+        lower.grid_columnconfigure(1, weight=2)
+
+        advice_card = ctk.CTkFrame(lower, fg_color=CARD, corner_radius=17, border_width=1, border_color='#2a405e')
+        advice_card.grid(row=0, column=0, sticky='nsew', padx=(0, 7))
+        ctk.CTkLabel(advice_card, text='✦  Рекомендації JARVIS', font=('Segoe UI', 16, 'bold'), text_color=FG).pack(anchor='w', padx=18, pady=(15, 7))
+        self.advice = ctk.CTkLabel(advice_card, text='Перевір систему, щоб отримати рекомендації.', font=('Segoe UI', 12), wraplength=440, justify='left', text_color='#b9c9dc')
+        self.advice.pack(anchor='w', padx=18, pady=(0, 18))
+
+        actions = ctk.CTkFrame(lower, fg_color=CARD, corner_radius=17, border_width=1, border_color='#2a405e')
+        actions.grid(row=0, column=1, sticky='nsew', padx=(7, 0))
+        ctk.CTkLabel(actions, text='⚡  Швидкий доступ', font=('Segoe UI', 16, 'bold'), text_color=FG).pack(anchor='w', padx=18, pady=(15, 7))
+        self.btn(actions, '▣  Відкрити чат', lambda: self.show('chat')).pack(fill='x', padx=18, pady=(0, 7))
+        self.btn(actions, '✧  Інструменти', lambda: self.show('tools')).pack(fill='x', padx=18, pady=(0, 17))
+
+    def chat_ui(self):
+        p = self.pages['chat']
+        self.heading(p, 'Чат JARVIS', 'Локальні команди та необов’язковий ШІ через LM Studio')
+        self.chat = ctk.CTkTextbox(p, fg_color=PANEL, text_color=FG, font=('Segoe UI', 13), wrap='word')
+        self.chat.pack(fill='both', expand=True, padx=24, pady=6)
+        self.chat.configure(state='disabled')
+
+        row = ctk.CTkFrame(p, fg_color='transparent')
+        row.pack(fill='x', padx=24, pady=18)
+        self.entry = ctk.CTkEntry(row, placeholder_text='Напиши команду...', height=42)
+        self.entry.pack(side='left', fill='x', expand=True, padx=(0, 8))
+        self.entry.bind('<Return>', lambda _e: self.command())
+        self.btn(row, 'Надіслати', self.command).pack(side='right')
+
+    def files_ui(self):
+        p = self.pages['files']
+        self.heading(p, 'Великі файли', f'Пошук на {SYSTEM_DRIVE}; видалення лише обраного особистого файлу після підтвердження')
+        row = ctk.CTkFrame(p, fg_color='transparent')
+        row.pack(fill='x', padx=24, pady=5)
+        self.btn(row, '🔍 Знайти понад 500 МБ', self.search).pack(side='left', padx=(0, 8))
+        self.btn(row, 'Зупинити', self.cancel.set).pack(side='left', padx=(0, 8))
+        self.btn(row, '🗑 У кошик', self.trash).pack(side='left')
+
+        self.file_status = ctk.CTkLabel(p, text='Пошук ще не запускався', text_color='#b9c9dc')
+        self.file_status.pack(anchor='w', padx=24, pady=8)
+
+        wrap = ctk.CTkFrame(p, fg_color=PANEL, corner_radius=12, border_width=1, border_color='#23395a')
+        wrap.pack(fill='both', expand=True, padx=24, pady=(0, 18))
+        self.tree = ttk.Treeview(wrap, columns=('size', 'permission', 'path'), show='headings', selectmode='browse')
+        for key, label, width in [('size', 'Розмір', 110), ('permission', 'Дія', 110), ('path', 'Шлях', 540)]:
+            self.tree.heading(key, text=label)
+            self.tree.column(key, width=width, stretch=(key == 'path'))
+        self.tree.pack(side='left', fill='both', expand=True, padx=(4, 0), pady=4)
+        sb = ctk.CTkScrollbar(wrap, command=self.tree.yview)
+        sb.pack(side='right', fill='y', padx=(0, 4), pady=4)
+        self.tree.configure(yscrollcommand=sb.set)
+
+    def monitor_ui(self):
+        p = self.pages['monitor']
+        self.heading(p, 'Моніторинг процесів', 'Програми, що використовують найбільше оперативної пам’яті')
+        self.btn(p, '↻ Оновити список', self.refresh_processes).pack(anchor='w', padx=24, pady=(0, 12))
+
+        wrap = ctk.CTkFrame(p, fg_color=PANEL, corner_radius=12, border_width=1, border_color='#23395a')
+        wrap.pack(fill='both', expand=True, padx=24, pady=(0, 18))
+        self.process_tree = ttk.Treeview(wrap, columns=('pid', 'memory', 'name'), show='headings')
+        for key, label, width in [('pid', 'PID', 95), ('memory', 'RAM', 130), ('name', 'Процес', 420)]:
+            self.process_tree.heading(key, text=label)
+            self.process_tree.column(key, width=width, stretch=(key == 'name'))
+        self.process_tree.pack(side='left', fill='both', expand=True, padx=(4, 0), pady=4)
+        sb = ctk.CTkScrollbar(wrap, command=self.process_tree.yview)
+        sb.pack(side='right', fill='y', padx=(0, 4), pady=4)
+        self.process_tree.configure(yscrollcommand=sb.set)
+
+    def tools_ui(self):
+        p = self.pages['tools']
+        self.heading(p, 'Інструменти', 'Таймер і нотатки')
+
+        row = ctk.CTkFrame(p, fg_color=CARD)
+        row.pack(fill='x', padx=24, pady=8)
+        ctk.CTkLabel(row, text='Таймер (хвилини):').pack(side='left', padx=12)
+        self.minutes = ctk.CTkEntry(row, width=85)
+        self.minutes.insert(0, '5')
+        self.minutes.pack(side='left', padx=8, pady=14)
+        self.btn(row, 'Старт', self.start_timer).pack(side='left', padx=8)
+        self.btn(row, 'Стоп', self.stop_timer).pack(side='left', padx=8)
+
+        self.timer_label = ctk.CTkLabel(p, text='Таймер не запущено', text_color=ACCENT)
+        self.timer_label.pack(anchor='w', padx=30, pady=8)
+
+        ctk.CTkLabel(p, text='Нотатки', font=('Segoe UI', 17, 'bold')).pack(anchor='w', padx=24, pady=(20, 5))
+        self.notes = ctk.CTkTextbox(p, fg_color=PANEL, height=190)
+        self.notes.pack(fill='both', expand=True, padx=24, pady=6)
+        if NOTES.exists():
+            try:
+                self.notes.insert('1.0', NOTES.read_text(encoding='utf-8'))
+            except OSError:
+                pass
+        self.btn(p, 'Зберегти нотатки', self.save_notes).pack(anchor='e', padx=24, pady=14)
+
+    def commands_ui(self):
+        p = self.pages['commands']
+        self.heading(p, 'Довідник команд', 'Подвійний клік вставляє команду в чат')
+        wrap = ctk.CTkFrame(p, fg_color=PANEL, corner_radius=12, border_width=1, border_color='#23395a')
+        wrap.pack(fill='both', expand=True, padx=24, pady=12)
+        self.command_table = ttk.Treeview(wrap, columns=('action', 'phrase'), show='headings')
+        self.command_table.heading('action', text='Функція')
+        self.command_table.heading('phrase', text='Команда')
+        self.command_table.column('action', width=210)
+        self.command_table.column('phrase', width=420)
+        for item in COMMAND_BOOK:
+            self.command_table.insert('', 'end', values=item)
+        self.command_table.pack(side='left', fill='both', expand=True, padx=(4, 0), pady=4)
+        sb = ctk.CTkScrollbar(wrap, command=self.command_table.yview)
+        sb.pack(side='right', fill='y', padx=(0, 4), pady=4)
+        self.command_table.configure(yscrollcommand=sb.set)
+        self.command_table.bind('<Double-1>', lambda _e: self.insert_command())
+        self.btn(p, 'Вставити в чат', self.insert_command).pack(anchor='w', padx=24, pady=12)
+
+    def insert_command(self):
+        selection = self.command_table.selection()
         if not selection:
             return
-        command = self.commands_table.item(selection[0], "values")[1]
-        self.show_page("chat")
-        self.chat_entry.delete(0, "end")
-        self.chat_entry.insert(0, command)
-        self.chat_entry.focus_set()
+        phrase = self.command_table.item(selection[0], 'values')[1]
+        self.show('chat')
+        self.entry.delete(0, 'end')
+        self.entry.insert(0, phrase)
+        self.entry.focus_set()
 
-    def choose_drive(self, command):
-        """Розпізнає 'диск D' у команді. False, якщо такого диска нема."""
-        match = re.search(r"\bдиск\w*\s+([a-zа-яіїє])\b", command)
-        if not match:
-            self.drive_menu.set(ALL_DRIVES)
-            return True
+    def say(self, text: str):
+        self.chat.configure(state='normal')
+        self.chat.insert('end', f'JARVIS: {text}\n\n')
+        self.chat.see('end')
+        self.chat.configure(state='disabled')
 
-        letter = {"с": "c", "д": "d", "е": "e"}.get(match[1], match[1])
-        name = f"Диск {letter.upper()}:"
-        if name not in [disk_name(d) for d in self.drives]:
-            self.log("JARVIS", f"Не бачу локального диска {letter.upper()}.")
-            return False
+    def clear_chat(self):
+        self.chat.configure(state='normal')
+        self.chat.delete('1.0', 'end')
+        self.chat.configure(state='disabled')
+        self.say('Чат очищено.')
 
-        self.drive_menu.set(name)
-        return True
-
-    def set_theme(self, name):
+    def action_log(self, text: str):
         try:
-            SETTINGS.write_text(json.dumps({"theme": name}),
-                                encoding="utf-8")
-            subprocess.Popen([sys.executable,
-                              str(Path(__file__).resolve())])
-        except OSError as error:
-            self.log("JARVIS", f"Не вдалося змінити тему: {error}")
+            with LOG.open('a', encoding='utf-8') as f:
+                f.write(f'{datetime.now():%Y-%m-%d %H:%M:%S} {text}\n')
+        except OSError:
+            pass
+
+    def set_busy(self, value: bool):
+        self.busy = value
+        self.status.configure(text='● ПРАЦЮЮ' if value else '● ГОТОВИЙ')
+
+    def auto_refresh(self):
+        try:
+            if self.winfo_exists():
+                if not self.busy:
+                    self.scan()
+                self.after(5000, self.auto_refresh)
+        except tk.TclError:
+            pass
+
+    def scan(self):
+        if self.busy:
             return
-        self.after(200, self.destroy)
+        self.set_busy(True)
+        threading.Thread(target=self.scan_worker, daemon=True).start()
 
-    def toggle_autostart(self):
+    def scan_worker(self):
         try:
-            if self.autostart.get():
-                windowless = Path(sys.executable).with_name("pythonw.exe")
-                python = windowless if windowless.exists() else sys.executable
-                STARTUP.write_text(
-                    "@chcp 65001 >nul\n"
-                    f'@start "" "{python}" "{Path(__file__).resolve()}"\n',
-                    encoding="utf-8")
-            else:
-                STARTUP.unlink(missing_ok=True)
-        except OSError as error:
-            self.log("JARVIS", f"Не вдалося змінити автозапуск: {error}")
+            data = {
+                'CPU': psutil.cpu_percent(interval=1),
+                'RAM': psutil.virtual_memory().percent,
+            }
+            for drive in ('C', 'D'):
+                try:
+                    usage = psutil.disk_usage(drive + ':\\')
+                    data['Диск ' + drive] = usage.percent
+                    data['free_' + drive] = gb(usage.free)
+                except OSError:
+                    data['Диск ' + drive] = None
+            self.events.put(('scan', data))
+        except Exception as e:
+            self.events.put(('error', str(e)))
 
-    def ask_ai(self, question):
-        if self.ai_busy:
-            self.log("JARVIS", "Ще думаю над попереднім питанням.")
+    def refresh_processes(self):
+        if self.busy:
             return
-        self.ai_busy = True
-        self.log("JARVIS", "Думаю...")
-        messages = self.chat_history + [
-            {"role": "user", "content": question}]
-        threading.Thread(target=self.ai_worker, args=(messages,),
-                         daemon=True).start()
+        self.set_busy(True)
+        threading.Thread(target=self.process_worker, daemon=True).start()
 
-    def ai_worker(self, messages):
+    def process_worker(self):
+        items = []
         try:
-            with urllib.request.urlopen(AI_URL + "/models", timeout=5) as r:
-                models = [m["id"] for m in json.load(r)["data"]
-                          if "embed" not in m["id"]]
-            system = {"role": "system", "content":
-                      "Ти JARVIS, помічник. Відповідай українською, коротко."}
-            body = {"model": models[0], "messages": [system] + messages}
-            request = urllib.request.Request(
-                AI_URL + "/chat/completions", json.dumps(body).encode(),
-                {"Content-Type": "application/json"})
-            with urllib.request.urlopen(request, timeout=300) as r:
-                answer = json.load(r)["choices"][0]["message"]["content"]
-            answer = re.sub(r"<think>.*?</think>", "", answer,
-                            flags=re.DOTALL).strip()
-            self.events.put(("ai", (answer or "Порожня відповідь.",
-                                    messages)))
-        except Exception as error:
-            self.events.put(("ai", (
-                f"Модель не відповідає ({error}). У LM Studio відкрий "
-                "Developer, увімкни сервер і завантаж модель.", None)))
+            for proc in psutil.process_iter(['pid', 'name', 'memory_info']):
+                try:
+                    info = proc.info
+                    if info['memory_info']:
+                        items.append((info['memory_info'].rss, info['pid'], info['name'] or 'Невідомо'))
+                except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+                    continue
+            self.events.put(('processes', sorted(items, reverse=True)[:30]))
+        except Exception as e:
+            self.events.put(('error', str(e)))
 
-    def listen(self):
-        if self.listening:
+    def search(self):
+        if self.busy:
             return
-        self.listening = True
-        self.status_label.configure(text="● СЛУХАЮ", text_color=BLUE)
-        self.log("JARVIS", "Кажи, слухаю 5 секунд...")
-        threading.Thread(target=self.voice_worker, daemon=True).start()
+        self.cancel.clear()
+        self.results.clear()
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        self.set_busy(True)
+        self.file_status.configure(text=f'Пошук на {SYSTEM_DRIVE}...')
+        threading.Thread(target=self.search_worker, daemon=True).start()
 
-    def voice_worker(self):
+    def search_worker(self):
+        top: list[tuple[int, str]] = []
+        checked = 0
+        root_drive = SYSTEM_DRIVE + '\\'
         try:
-            import sounddevice
-            import speech_recognition
-
-            with sounddevice.RawInputStream(
-                    samplerate=16000, channels=1, dtype="int16") as stream:
-                data, _ = stream.read(16000 * 5)
-            audio = speech_recognition.AudioData(bytes(data), 16000, 2)
-            text = speech_recognition.Recognizer().recognize_google(
-                audio, language="uk-UA")
-            self.events.put(("voice", (True, text)))
-        except ImportError:
-            self.events.put(("voice", (
-                False, "Для голосу встанови: py -m pip install "
-                       "SpeechRecognition sounddevice")))
-        except Exception as error:
-            self.events.put(("voice", (
-                False, f"Не вдалося розпізнати голос. {error}")))
-
-    def extra_command(self, text, command):
-        """Команди 3.3. True, якщо команду вже виконано."""
-        if text.startswith("?"):
-            self.ask_ai(text[1:].strip())
-            return True
-        for latin, local in (("youtube", "ютуб"), ("tiktok", "тікток"),
-                             ("google", "гугл")):
-            command = command.replace(latin, local)
-
-        search = re.match(r"(?:загугли|гугл)\s+(.+)", command)
-        if search:
-            webbrowser.open("https://www.google.com/search?q="
-                            + quote_plus(search[1]))
-            self.log("JARVIS", f"Шукаю в Google: {search[1]}")
-            return True
-
-        if command.startswith("відкрий"):
-            for name, url in SITES.items():
-                if name in command:
-                    webbrowser.open(url)
-                    self.log("JARVIS", f"Відкриваю {name}.")
-                    return True
-            for name, target in PROGRAMS.items():
-                if name in command:
+            for root, dirs, names in os.walk(root_drive, topdown=True, followlinks=False):
+                if self.cancel.is_set():
+                    break
+                filtered = []
+                for d in dirs:
+                    if d.casefold() in BLOCKED:
+                        continue
+                    path = os.path.join(root, d)
                     try:
-                        os.startfile(target)
-                        self.log("JARVIS", f"Відкриваю {name}.")
-                    except OSError as error:
-                        self.log("JARVIS", f"Не вдалося відкрити: {error}")
-                    return True
-            self.log("JARVIS", "Я такого ще не вмію відкривати.")
-            return True
+                        st = os.lstat(path)
+                        if not os.path.islink(path) and not (getattr(st, 'st_file_attributes', 0) & REPARSE):
+                            filtered.append(d)
+                    except OSError:
+                        pass
+                dirs[:] = filtered
 
-        timer = re.search(
-            r"(?:таймер(?:\s+на)?|нагадай через)\s+(\d{1,4})\s*"
-            r"(сек\w*|хв\w*|год\w*)?\s*(.*)", text, re.IGNORECASE)
-        if timer:
-            unit = (timer[2] or "хв").lower()
-            factor = {"с": 1, "х": 60, "г": 3600}[unit[0]]
-            seconds = int(timer[1]) * factor
-            if not 0 < seconds <= 86400:
-                self.log("JARVIS", "Таймер можна ставити до 24 годин.")
-                return True
-            note = timer[3].strip() or "Час вийшов!"
-            self.after(seconds * 1000, lambda: self.remind(note))
-            self.log("JARVIS", f"Добре, нагадаю через {timer[1]} {unit}.")
-            return True
+                for name in names:
+                    if self.cancel.is_set():
+                        break
+                    path = os.path.join(root, name)
+                    try:
+                        st = os.lstat(path)
+                        checked += 1
+                        if (
+                            not os.path.islink(path)
+                            and not (getattr(st, 'st_file_attributes', 0) & REPARSE)
+                            and st.st_size >= LIMIT
+                        ):
+                            item = (st.st_size, path)
+                            if len(top) < 100:
+                                heapq.heappush(top, item)
+                            elif item[0] > top[0][0]:
+                                heapq.heapreplace(top, item)
+                    except OSError:
+                        pass
+            self.events.put(('files', (sorted(top, reverse=True), checked, self.cancel.is_set())))
+        except Exception as e:
+            self.events.put(('error', str(e)))
 
-        if any(w in command for w in ("котра година", "дата", "яке число")):
-            self.log("JARVIS", time.strftime("Зараз %H:%M, %d.%m.%Y."))
-            return True
+    def trash(self):
+        if self.busy:
+            return
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo('JARVIS', 'Вибери файл зі списку.')
+            return
+        values = self.tree.item(sel[0], 'values')
+        if len(values) < 3:
+            return
+        path = values[2]
+        match = next(((sz, p) for sz, p in self.results if p == path), None)
+        if not match:
+            messagebox.showwarning('JARVIS', 'Файл не знайдено в поточному списку. Повтори пошук.')
+            return
+        size, _ = match
+        if not allowed_file(path):
+            messagebox.showwarning('Захист', 'Дозволено лише звичайні особисті файли з локальних папок. Системні та OneDrive-файли не чіпаємо.')
+            return
+        prompt = f'Перемістити в кошик?\n\n{path}\n{gb(size)}\n\nПеревір, чи файл не потрібен.'
+        if not messagebox.askyesno('Підтвердження', prompt, default='no'):
+            return
+        try:
+            st = os.lstat(path)
+            if st.st_size != size or not allowed_file(path):
+                messagebox.showwarning('JARVIS', 'Файл змінився. Повтори пошук.')
+                return
+            send2trash(path)
+            self.action_log('TRASH ' + path)
+            self.say('Переміщено в кошик: ' + path)
+            self.results = [(sz, p) for sz, p in self.results if p != path]
+            self.show_files()
+        except Exception as e:
+            messagebox.showerror('Помилка', str(e))
 
-        return False
+    def show_files(self):
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+        for i, (size, path) in enumerate(self.results):
+            status = 'Дозволено' if allowed_file(path) else 'Захищено'
+            self.tree.insert('', 'end', iid=str(i), values=(gb(size), status, path))
 
-    def remind(self, note):
-        self.log("JARVIS", f"Нагадування: {note}")
-        self.bell()
-        self.deiconify()
-        self.lift()
-        messagebox.showinfo("JARVIS", note)
-
-    def handle_command(self):
-        text = self.chat_entry.get().strip()
+    def command(self):
+        text = self.entry.get().strip()
         if not text:
             return
+        self.entry.delete(0, 'end')
+        self.chat.configure(state='normal')
+        self.chat.insert('end', 'ТИ: ' + text + '\n')
+        self.chat.configure(state='disabled')
 
-        self.chat_entry.delete(0, "end")
-        self.log("ТИ", text)
-        command = text.lower()
-        if self.extra_command(text, command):
-            return
-
-        def has(*words):
-            return any(word in command for word in words)
-
-        if has("онови", "оновл", "оновит"):
-            self.check_update(True)
-        elif has("стоп"):
-            self.stop_search()
-        elif has("скануй", "перевір", "стан"):
-            self.report_status()
-        elif has("знайди", "великі", "пошук"):
-            if not self.searching and self.choose_drive(command):
-                self.show_page("clean")
-                self.start_search()
-        elif has("видали", "очисти", "кошик"):
-            self.show_page("clean")
-            self.log("JARVIS", "Знайди файли, вибери потрібний "
-                               "та натисни 'У кошик'.")
-        elif has("допомога"):
-            self.show_page("commands")
-        elif has("привіт"):
-            self.log("JARVIS", "Привіт, бос! Готовий допомагати.")
+        cmd = text.lower()
+        if cmd.startswith('?'):
+            self.ask_ai(text[1:].strip())
+        elif any(x in cmd for x in ('скануй', 'перевір пк', 'стан пк', 'статус пк', 'scan', 'check pc', 'sprawdź komputer', 'сканируй', 'проверь пк')):
+            self.show('home')
+            self.scan()
+            self.say('Запускаю діагностику системи.')
+        elif any(x in cmd for x in ('вільне місце', 'диски', 'пам’ять', 'free space', 'disks')):
+            parts = []
+            ram = psutil.virtual_memory()
+            parts.append(f'RAM вільно: {gb(ram.available)} з {gb(ram.total)}')
+            for drive in ('C', 'D'):
+                try:
+                    u = psutil.disk_usage(drive + ':\\')
+                    parts.append(f'Диск {drive}: вільно {gb(u.free)} з {gb(u.total)}')
+                except OSError:
+                    pass
+            self.say(' | '.join(parts))
+        elif any(x in cmd for x in ('стоп пошук', 'зупини пошук', 'cancel search')):
+            self.cancel.set()
+            self.say('Надсилаю сигнал зупинки пошуку файлів.')
+        elif any(x in cmd for x in ('знайди', 'великі файли', 'find files', 'large files', 'znajdź', 'duże pliki', 'найди', 'большие файлы')):
+            self.show('files')
+            self.search()
+        elif any(x in cmd for x in ('процеси', 'моніторинг', 'processes', 'process', 'procesy', 'процессы')):
+            self.show('monitor')
+            self.refresh_processes()
+        elif any(x in cmd for x in ('видали', 'очисти пк', 'кошик', 'delete', 'clean', 'trash', 'usuń', 'wyczyść', 'удали', 'очисти')):
+            self.show('files')
+            self.say('Обери файл і натисни «У кошик». Автоматично нічого не видаляю.')
+        elif any(x in cmd for x in ('стоп таймер', 'зупини таймер', 'stop timer')):
+            self.stop_timer()
+            self.say('Таймер зупинено.')
+        elif 'таймер' in cmd:
+            m = re.search(r'(\d+(?:[.,]\d+)?)', cmd)
+            if m:
+                self.minutes.delete(0, 'end')
+                self.minutes.insert(0, m.group(1))
+                self.start_timer()
+            else:
+                self.show('tools')
+        elif any(x in cmd for x in ('збережи нотат', 'save notes')):
+            self.save_notes()
+        elif 'нотатк' in cmd:
+            self.show('tools')
+        elif 'головн' in cmd or 'home' in cmd:
+            self.show('home')
+        elif 'інструмент' in cmd or 'tools' in cmd:
+            self.show('tools')
+        elif any(x in cmd for x in ('очисти чат', 'clear chat')):
+            self.clear_chat()
+        elif 'чат' in cmd or 'chat' in cmd:
+            self.show('chat')
+        elif any(x in cmd for x in ('година', 'час', 'дата', 'time', 'date')):
+            self.say(f'Поточний час: {datetime.now():%d.%m.%Y %H:%M:%S}.')
+        elif any(x in cmd for x in ('лог', 'журнал', 'log')):
+            if LOG.exists():
+                lines = LOG.read_text(encoding='utf-8').splitlines()[-10:]
+                self.say('Останні записи журналу:\n' + '\n'.join(lines))
+            else:
+                self.say('Журнал дій ще порожній.')
+        elif any(x in cmd for x in ('допомога', 'команди', 'help', 'commands', 'pomoc', 'polecenia', 'помощь', 'команды')):
+            self.show('commands')
+        elif any(x in cmd for x in ('привіт', 'hello', 'cześć', 'привет')):
+            self.say('Привіт! Я готовий допомагати.')
         else:
-            self.ask_ai(text)
+            self.say('Цю команду ще не знаю. Для запитання локальній ШІ-моделі почни повідомлення з «?.»')
+
+    def ask_ai(self, question: str):
+        if not question:
+            return
+        self.say('Надсилаю запит локальному LM Studio...')
+        threading.Thread(target=self.ai_worker, args=(question,), daemon=True).start()
+
+    def ai_worker(self, question: str):
+        try:
+            base = 'http://127.0.0.1:1234/v1'
+            with urllib.request.urlopen(base + '/models', timeout=5) as r:
+                models = json.load(r).get('data', [])
+            if not models:
+                raise RuntimeError('У LM Studio не завантажено модель.')
+            body = json.dumps({
+                'model': models[0]['id'],
+                'messages': [
+                    {'role': 'system', 'content': 'Ти JARVIS, локальний помічник. Відповідай українською. Не стверджуй, що виконав дії на ПК.'},
+                    {'role': 'user', 'content': question},
+                ],
+                'stream': False,
+            }, ensure_ascii=False).encode('utf-8')
+            req = urllib.request.Request(
+                base + '/chat/completions',
+                data=body,
+                headers={'Content-Type': 'application/json'},
+                method='POST',
+            )
+            with urllib.request.urlopen(req, timeout=120) as r:
+                answer = json.load(r)['choices'][0]['message']['content']
+            self.events.put(('ai', str(answer)))
+        except Exception as e:
+            self.events.put(('ai', 'Не вдалося підключити ШІ. Запусти LM Studio, завантаж модель та ввімкни Local Server. Деталі: ' + str(e)))
+
+    def start_timer(self):
+        try:
+            minutes = float(self.minutes.get().replace(',', '.'))
+            if not 0 < minutes <= 1440:
+                raise ValueError
+        except ValueError:
+            messagebox.showwarning('Таймер', 'Введи число хвилин від 0 до 1440.')
+            return
+        self.timer_end = time.monotonic() + minutes * 60
+        self.timer_label.configure(text='Таймер запущено')
+        self.action_log(f'TIMER {minutes} min')
+
+    def stop_timer(self):
+        self.timer_end = None
+        self.timer_label.configure(text='Таймер зупинено')
+
+    def save_notes(self):
+        try:
+            NOTES.write_text(self.notes.get('1.0', 'end-1c'), encoding='utf-8')
+            self.action_log('NOTES SAVED')
+            self.say('Нотатки збережено.')
+        except OSError as e:
+            messagebox.showerror('Нотатки', str(e))
+
+    def tick(self):
+        if self.timer_end is not None:
+            remain = max(0, int(self.timer_end - time.monotonic()))
+            mins, secs = divmod(remain, 60)
+            self.timer_label.configure(text=f'Залишилось: {mins:02d}:{secs:02d}')
+            if remain == 0:
+                self.timer_end = None
+                self.say('Час таймера вийшов!')
+                messagebox.showinfo('JARVIS', 'Таймер завершено.')
+        try:
+            if self.winfo_exists():
+                self.after(1000, self.tick)
+        except tk.TclError:
+            pass
+
+    def poll(self):
+        try:
+            while True:
+                kind, payload = self.events.get_nowait()
+                if kind == 'scan':
+                    for key in ('CPU', 'RAM', 'Диск C', 'Диск D'):
+                        val_lbl, bar = self.meters[key]
+                        val = payload.get(key)
+                        if val is None:
+                            val_lbl.configure(text='N/A')
+                            bar.set(0)
+                        else:
+                            val_lbl.configure(text=f'{val:.0f}%')
+                            bar.set(min(max(val / 100, 0), 1))
+                    cpu = payload.get('CPU', 0)
+                    ram = payload.get('RAM', 0)
+                    tips = []
+                    if cpu > 85:
+                        tips.append('Високе навантаження CPU — перевір вкладку «Моніторинг».')
+                    if ram > 85:
+                        tips.append('Майже вся RAM зайнята — закрий зайві вкладки або програми.')
+                    if not tips:
+                        tips.append('Система працює стабільно.')
+                    self.advice.configure(text=' '.join(tips))
+                    self.set_busy(False)
+                elif kind == 'files':
+                    files, checked, stopped = payload
+                    self.results = files
+                    self.show_files()
+                    state = 'Зупинено' if stopped else 'Готово'
+                    self.file_status.configure(text=f'{state}. Перевірено файлів: {checked}, знайдено: {len(files)}')
+                    self.set_busy(False)
+                elif kind == 'processes':
+                    for item in self.process_tree.get_children():
+                        self.process_tree.delete(item)
+                    for rss, pid, name in payload:
+                        self.process_tree.insert('', 'end', values=(pid, gb(rss), name))
+                    self.set_busy(False)
+                elif kind == 'ai':
+                    self.say(payload)
+                elif kind == 'error':
+                    self.set_busy(False)
+                    messagebox.showerror('JARVIS', payload)
+        except queue.Empty:
+            pass
+        try:
+            if self.winfo_exists():
+                self.after(100, self.poll)
+        except tk.TclError:
+            pass
+
+    def close(self):
+        self.cancel.set()
+        self.destroy()
 
 
-if __name__ == "__main__":
-    app = Jarvis()
-    app.mainloop()
+if __name__ == '__main__':
+    Jarvis().mainloop()
