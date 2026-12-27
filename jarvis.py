@@ -10,12 +10,14 @@ import subprocess
 import sys
 import threading
 import urllib.request
+import webbrowser
 import time
 import tkinter as tk
 from collections import deque
 from pathlib import Path
 from tkinter import font as tkfont
 from tkinter import messagebox, ttk
+from urllib.parse import quote_plus
 
 import customtkinter as ctk
 import psutil
@@ -36,7 +38,7 @@ TEXT = "#EEF4FF"
 MUTED = "#8FA3C2"
 ACCENT = "#0369A1"
 
-VERSION = "3.2"
+VERSION = "3.4"
 # Встав сюди Raw-посилання на свій jarvis.py на GitHub
 UPDATE_URL = "https://raw.githubusercontent.com/sunsetsgw/jarvis/main/jarvis.py"
 
@@ -63,6 +65,22 @@ BLOCKED_FOLDERS = {
 # Поза особистими папками ці файли не чіпаємо
 BLOCKED_EXTENSIONS = {".sys", ".dll", ".exe"}
 SKIP_IN_SEARCH = {"$recycle.bin", "system volume information"}
+
+
+SITES = {
+    "ютуб": "https://www.youtube.com",
+    "гугл": "https://www.google.com",
+    "тікток": "https://www.tiktok.com",
+    "саундклауд": "https://soundcloud.com",
+    "гітхаб": "https://github.com",
+}
+PROGRAMS = {
+    "блокнот": "notepad.exe",
+    "калькулятор": "calc.exe",
+    "диспетчер": "taskmgr.exe",
+    "кошик": "shell:RecycleBinFolder",
+    "сховище": "ms-settings:storagesense",
+}
 
 
 def version_tuple(text):
@@ -141,7 +159,7 @@ class Jarvis(ctk.CTk):
         self.create_layout()
         self.show_page("home")
 
-        self.log("JARVIS", "Система готова до роботи.")
+        self.log("JARVIS", f"Версія {VERSION} готова до роботи.")
         self.log("JARVIS", "Привіт, бос! Напиши 'допомога'.")
 
         psutil.cpu_percent(None)   # перший замір завжди 0
@@ -157,6 +175,8 @@ class Jarvis(ctk.CTk):
     def setup_style(self):
         style = ttk.Style(self)
         style.theme_use("clam")
+        # Без світлої рамки навколо таблиць
+        style.layout("Treeview", [("Treeview.treearea", {"sticky": "nswe"})])
         row = tkfont.Font(font=("Segoe UI", 10)).metrics("linespace") + 10
         style.configure(
             "Treeview", background=PANEL, fieldbackground=PANEL,
@@ -176,10 +196,9 @@ class Jarvis(ctk.CTk):
         sidebar.pack(side="left", fill="y")
         sidebar.pack_propagate(False)
 
-        ctk.CTkLabel(sidebar, text="◈ JARVIS", text_color=BLUE,
-                     font=("Segoe UI", 27, "bold")).pack(pady=(35, 5))
-        ctk.CTkLabel(sidebar, text="PERSONAL ASSISTANT", text_color=MUTED,
-                     font=("Segoe UI", 10)).pack(pady=(0, 35))
+        self.build_ring(sidebar)
+        ctk.CTkLabel(sidebar, text="JARVIS", text_color=TEXT,
+                     font=("Segoe UI", 26, "bold")).pack(pady=(4, 18))
 
         main = ctk.CTkFrame(self, fg_color=BG, corner_radius=0)
         main.pack(side="right", fill="both", expand=True)
@@ -213,6 +232,33 @@ class Jarvis(ctk.CTk):
         self.build_clean()
         self.build_monitor()
         self.build_commands()
+
+    def build_ring(self, parent):
+        """Кільце стану: що більше навантажений CPU, то швидше крутиться."""
+        s = max(1.0, parent.winfo_fpixels("1i") / 96)
+        size = int(110 * s)
+        self.ring = tk.Canvas(parent, width=size, height=size, bg=PANEL,
+                              highlightthickness=0)
+        self.ring.pack(pady=(22, 0))
+        self.ring_arcs = []
+        for pad, width, color, extent, speed in (
+                (8, 3, BLUE, 100, 1.0),
+                (22, 5, VIOLET, 70, -1.6),
+                (37, 3, GREEN, 210, 2.2)):
+            box = (pad * s, pad * s, size - pad * s, size - pad * s)
+            self.ring.create_oval(*box, outline=LINE, width=width * s)
+            arc = self.ring.create_arc(*box, start=0, extent=extent,
+                                       style="arc", outline=color,
+                                       width=width * s)
+            self.ring_arcs.append([arc, 0.0, speed])
+        self.spin()
+
+    def spin(self):
+        load = self.stats.get("CPU", (0, ""))[0]
+        for item in self.ring_arcs:
+            item[1] = (item[1] + item[2] * (2 + load / 10)) % 360
+            self.ring.itemconfigure(item[0], start=item[1])
+        self.after(40, self.spin)
 
     def title_label(self, parent, title, subtitle):
         ctk.CTkLabel(parent, text=title, text_color=TEXT,
@@ -387,7 +433,7 @@ class Jarvis(ctk.CTk):
 
                 if usage.percent >= 90 and name not in self.warned:
                     self.warned.add(name)
-                    self.log("JARVIS", f"Увага! {name}: мало місця.")
+                    self.log("JARVIS", f"Увага! {name} майже заповнений.")
         finally:
             self.after(2000, self.refresh_stats)
 
@@ -411,6 +457,21 @@ class Jarvis(ctk.CTk):
         bottom = ctk.CTkFrame(page, fg_color="transparent")
         bottom.pack(side="bottom", fill="x", padx=28, pady=20)
 
+        chips = ctk.CTkFrame(page, fg_color="transparent")
+        chips.pack(side="bottom", fill="x", padx=28)
+        for title, command in (
+                ("Стан ПК", "проскануй пк"),
+                ("Великі файли", "знайди великі файли"),
+                ("YouTube", "відкрий ютуб"),
+                ("Таймер 5 хв", "таймер 5 хв"),
+                ("Сховище", "відкрий сховище")):
+            ctk.CTkButton(
+                chips, text=title, width=100, height=32, corner_radius=16,
+                fg_color=CARD, hover_color=ACCENT, border_width=1,
+                border_color=LINE, text_color=TEXT,
+                command=lambda c=command: self.run_command(c)
+            ).pack(side="left", padx=(0, 8))
+
         self.chat_box = ctk.CTkTextbox(
             page, fg_color=PANEL, text_color=TEXT, font=("Segoe UI", 14),
             corner_radius=16, border_width=1, border_color=LINE, wrap="word", state="disabled")
@@ -420,12 +481,18 @@ class Jarvis(ctk.CTk):
 
         self.chat_entry = ctk.CTkEntry(
             bottom, placeholder_text="Напиши команду...", height=45,
-            font=("Segoe UI", 13))
+            font=("Segoe UI", 13), fg_color=PANEL, border_color=LINE,
+            text_color=TEXT, corner_radius=14)
         self.chat_entry.pack(side="left", fill="x", expand=True, padx=(0, 10))
         self.chat_entry.bind("<Return>", lambda e: self.handle_command())
 
         self.button(bottom, "Надіслати",
                     self.handle_command).pack(side="right")
+
+    def run_command(self, command):
+        self.chat_entry.delete(0, "end")
+        self.chat_entry.insert(0, command)
+        self.handle_command()
 
     def log(self, author, text):
         self.chat_box.configure(state="normal")
@@ -820,6 +887,13 @@ class Jarvis(ctk.CTk):
             ("Зупинити пошук", "стоп"),
             ("Очищення", "очисти пк"),
             ("Привітання", "привіт"),
+            ("Сайт", "відкрий ютуб"),
+            ("Програма", "відкрий калькулятор"),
+            ("Місце на диску", "відкрий сховище"),
+            ("Пошук в інтернеті", "загугли погода"),
+            ("Таймер", "таймер 5 хв"),
+            ("Нагадування", "нагадай через 10 хв випити води"),
+            ("Час", "котра година"),
             ("Оновити програму", "онови"),
             ("Довідка", "допомога"),
         ]:
@@ -853,6 +927,60 @@ class Jarvis(ctk.CTk):
         self.drive_menu.set(name)
         return True
 
+    def extra_command(self, text, command):
+        """Команди 3.3. True, якщо команду вже виконано."""
+        search = re.match(r"(?:загугли|гугл)\s+(.+)", command)
+        if search:
+            webbrowser.open("https://www.google.com/search?q="
+                            + quote_plus(search[1]))
+            self.log("JARVIS", f"Шукаю в Google: {search[1]}")
+            return True
+
+        if command.startswith("відкрий"):
+            for name, url in SITES.items():
+                if name in command:
+                    webbrowser.open(url)
+                    self.log("JARVIS", f"Відкриваю {name}.")
+                    return True
+            for name, target in PROGRAMS.items():
+                if name in command:
+                    try:
+                        os.startfile(target)
+                        self.log("JARVIS", f"Відкриваю {name}.")
+                    except OSError as error:
+                        self.log("JARVIS", f"Не вдалося відкрити: {error}")
+                    return True
+            self.log("JARVIS", "Я такого ще не вмію відкривати.")
+            return True
+
+        timer = re.search(
+            r"(?:таймер|нагадай через)\s+(\d{1,4})\s*"
+            r"(сек\w*|хв\w*|год\w*)?\s*(.*)", text, re.IGNORECASE)
+        if timer:
+            unit = (timer[2] or "хв").lower()
+            factor = {"с": 1, "х": 60, "г": 3600}[unit[0]]
+            seconds = int(timer[1]) * factor
+            if not 0 < seconds <= 86400:
+                self.log("JARVIS", "Таймер можна ставити до 24 годин.")
+                return True
+            note = timer[3].strip() or "Час вийшов!"
+            self.after(seconds * 1000, lambda: self.remind(note))
+            self.log("JARVIS", f"Добре, нагадаю через {timer[1]} {unit}.")
+            return True
+
+        if any(w in command for w in ("котра година", "дата", "яке число")):
+            self.log("JARVIS", time.strftime("Зараз %H:%M, %d.%m.%Y."))
+            return True
+
+        return False
+
+    def remind(self, note):
+        self.log("JARVIS", f"Нагадування: {note}")
+        self.bell()
+        self.deiconify()
+        self.lift()
+        messagebox.showinfo("JARVIS", note)
+
     def handle_command(self):
         text = self.chat_entry.get().strip()
         if not text:
@@ -861,6 +989,8 @@ class Jarvis(ctk.CTk):
         self.chat_entry.delete(0, "end")
         self.log("ТИ", text)
         command = text.lower()
+        if self.extra_command(text, command):
+            return
 
         def has(*words):
             return any(word in command for word in words)
