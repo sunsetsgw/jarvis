@@ -1,6 +1,7 @@
 """JARVIS: персональний помічник для Windows."""
 
 import heapq
+import json
 import os
 import queue
 import re
@@ -38,7 +39,26 @@ TEXT = "#EEF4FF"
 MUTED = "#8FA3C2"
 ACCENT = "#0369A1"
 
-VERSION = "3.4"
+SETTINGS = Path.home() / ".jarvis.json"
+STARTUP = (Path(os.environ.get("APPDATA", str(Path.home())))
+           / "Microsoft/Windows/Start Menu/Programs/Startup/jarvis.cmd")
+AI_URL = "http://127.0.0.1:1234/v1"   # локальний сервер LM Studio
+THEMES = {
+    "Синя": (BG, PANEL, CARD, LINE, BLUE, ACCENT),
+    "Смарагдова": ("#06140F", "#0C2018", "#122C21", "#1F4A37",
+                   "#34D399", "#047857"),
+    "Фіолетова": ("#100B1F", "#191230", "#231A42", "#3B2D66",
+                  "#C084FC", "#7C3AED"),
+    "Червона": ("#170A0D", "#241014", "#32171D", "#572832",
+                "#FB7185", "#BE123C"),
+}
+try:
+    THEME = json.loads(SETTINGS.read_text(encoding="utf-8"))["theme"]
+    BG, PANEL, CARD, LINE, BLUE, ACCENT = THEMES[THEME]
+except (OSError, ValueError, KeyError, TypeError):
+    THEME = "Синя"
+
+VERSION = "3.5"
 # Встав сюди Raw-посилання на свій jarvis.py на GitHub
 UPDATE_URL = "https://raw.githubusercontent.com/sunsetsgw/jarvis/main/jarvis.py"
 
@@ -149,6 +169,9 @@ class Jarvis(ctk.CTk):
         self.events = queue.Queue()
         self.cancel = threading.Event()
         self.searching = False
+        self.ai_busy = False
+        self.listening = False
+        self.chat_history = []
         self.results = []          # [(розмір, шлях), ...]
         self.stats = {}
         self.meters = {}
@@ -211,7 +234,7 @@ class Jarvis(ctk.CTk):
             ("chat", "▣  Чат"),
             ("clean", "◈  Очищення"),
             ("monitor", "▥  Моніторинг"),
-            ("commands", "☷  Команди"),
+            ("commands", "⚙  Налаштування"),
         ]:
             button = ctk.CTkButton(
                 sidebar, text=label, height=46, anchor="w",
@@ -271,7 +294,7 @@ class Jarvis(ctk.CTk):
     def button(self, parent, text, command, width=140):
         return ctk.CTkButton(
             parent, text=text, command=command, height=40, width=width,
-            fg_color=ACCENT, hover_color="#075985", corner_radius=12,
+            fg_color=ACCENT, hover_color=LINE, corner_radius=12,
             font=("Segoe UI", 13, "bold"))
 
     def table(self, parent, columns, **options):
@@ -488,6 +511,8 @@ class Jarvis(ctk.CTk):
 
         self.button(bottom, "Надіслати",
                     self.handle_command).pack(side="right")
+        self.button(bottom, "🎤", self.listen, 50).pack(
+            side="right", padx=(0, 8))
 
     def run_command(self, command):
         self.chat_entry.delete(0, "end")
@@ -515,12 +540,12 @@ class Jarvis(ctk.CTk):
         row1.pack(fill="x", padx=28, pady=4)
 
         self.drive_menu = ctk.CTkOptionMenu(
-            row1, width=130, height=40,
+            row1, width=130, height=40, fg_color=ACCENT, button_color=ACCENT,
             values=[ALL_DRIVES] + [disk_name(d) for d in self.drives])
         self.drive_menu.pack(side="left", padx=(0, 8))
 
         self.size_menu = ctk.CTkOptionMenu(
-            row1, width=110, height=40, values=list(SIZE_OPTIONS))
+            row1, width=110, height=40, fg_color=ACCENT, button_color=ACCENT, values=list(SIZE_OPTIONS))
         self.size_menu.set("500 МБ")
         self.size_menu.pack(side="left", padx=(0, 8))
 
@@ -701,6 +726,24 @@ class Jarvis(ctk.CTk):
                     self.file_status.configure(text=data)
                 elif event == "search_done":
                     self.finish_search(data)
+                elif event == "ai":
+                    answer, messages = data
+                    self.ai_busy = False
+                    if messages:
+                        self.chat_history = (messages + [
+                            {"role": "assistant", "content": answer}])[-6:]
+                    self.log("JARVIS", answer)
+                elif event == "voice":
+                    ok, text = data
+                    self.listening = False
+                    self.status_label.configure(
+                        text="● ONLINE", text_color=GREEN)
+                    if ok:
+                        self.run_command(re.sub(
+                            r"^(джарвіс|jarvis)[,\s]*", "", text,
+                            flags=re.IGNORECASE))
+                    else:
+                        self.log("JARVIS", text)
                 elif event == "update":
                     self.offer_update(*data)
                 elif event == "update_error":
@@ -873,6 +916,22 @@ class Jarvis(ctk.CTk):
         self.title_label(page, "Довідник команд",
                          "Двічі клацни команду, щоб вставити її в чат")
 
+        options = ctk.CTkFrame(page, fg_color="transparent")
+        options.pack(side="bottom", fill="x", padx=28, pady=(0, 20))
+        ctk.CTkLabel(options, text="Тема", text_color=MUTED
+                     ).pack(side="left", padx=(0, 8))
+        menu = ctk.CTkOptionMenu(
+            options, values=list(THEMES), command=self.set_theme,
+            fg_color=ACCENT, button_color=ACCENT)
+        menu.set(THEME)
+        menu.pack(side="left", padx=(0, 24))
+        self.autostart = ctk.CTkSwitch(
+            options, text="Запускати разом з Windows", text_color=TEXT,
+            progress_color=ACCENT, command=self.toggle_autostart)
+        if STARTUP.exists():
+            self.autostart.select()
+        self.autostart.pack(side="left")
+
         frame, self.commands_table = self.table(page, [
             ("action", "Функція", 200),
             ("command", "Команда", 350),
@@ -894,6 +953,7 @@ class Jarvis(ctk.CTk):
             ("Таймер", "таймер 5 хв"),
             ("Нагадування", "нагадай через 10 хв випити води"),
             ("Час", "котра година"),
+            ("Питання до ШІ", "? що таке чорна діра"),
             ("Оновити програму", "онови"),
             ("Довідка", "допомога"),
         ]:
@@ -927,8 +987,101 @@ class Jarvis(ctk.CTk):
         self.drive_menu.set(name)
         return True
 
+    def set_theme(self, name):
+        try:
+            SETTINGS.write_text(json.dumps({"theme": name}),
+                                encoding="utf-8")
+            subprocess.Popen([sys.executable,
+                              str(Path(__file__).resolve())])
+        except OSError as error:
+            self.log("JARVIS", f"Не вдалося змінити тему: {error}")
+            return
+        self.after(200, self.destroy)
+
+    def toggle_autostart(self):
+        try:
+            if self.autostart.get():
+                windowless = Path(sys.executable).with_name("pythonw.exe")
+                python = windowless if windowless.exists() else sys.executable
+                STARTUP.write_text(
+                    "@chcp 65001 >nul\n"
+                    f'@start "" "{python}" "{Path(__file__).resolve()}"\n',
+                    encoding="utf-8")
+            else:
+                STARTUP.unlink(missing_ok=True)
+        except OSError as error:
+            self.log("JARVIS", f"Не вдалося змінити автозапуск: {error}")
+
+    def ask_ai(self, question):
+        if self.ai_busy:
+            self.log("JARVIS", "Ще думаю над попереднім питанням.")
+            return
+        self.ai_busy = True
+        self.log("JARVIS", "Думаю...")
+        messages = self.chat_history + [
+            {"role": "user", "content": question}]
+        threading.Thread(target=self.ai_worker, args=(messages,),
+                         daemon=True).start()
+
+    def ai_worker(self, messages):
+        try:
+            with urllib.request.urlopen(AI_URL + "/models", timeout=5) as r:
+                models = [m["id"] for m in json.load(r)["data"]
+                          if "embed" not in m["id"]]
+            system = {"role": "system", "content":
+                      "Ти JARVIS, помічник. Відповідай українською, коротко."}
+            body = {"model": models[0], "messages": [system] + messages}
+            request = urllib.request.Request(
+                AI_URL + "/chat/completions", json.dumps(body).encode(),
+                {"Content-Type": "application/json"})
+            with urllib.request.urlopen(request, timeout=300) as r:
+                answer = json.load(r)["choices"][0]["message"]["content"]
+            answer = re.sub(r"<think>.*?</think>", "", answer,
+                            flags=re.DOTALL).strip()
+            self.events.put(("ai", (answer or "Порожня відповідь.",
+                                    messages)))
+        except Exception as error:
+            self.events.put(("ai", (
+                f"Модель не відповідає ({error}). У LM Studio відкрий "
+                "Developer, увімкни сервер і завантаж модель.", None)))
+
+    def listen(self):
+        if self.listening:
+            return
+        self.listening = True
+        self.status_label.configure(text="● СЛУХАЮ", text_color=BLUE)
+        self.log("JARVIS", "Кажи, слухаю 5 секунд...")
+        threading.Thread(target=self.voice_worker, daemon=True).start()
+
+    def voice_worker(self):
+        try:
+            import sounddevice
+            import speech_recognition
+
+            with sounddevice.RawInputStream(
+                    samplerate=16000, channels=1, dtype="int16") as stream:
+                data, _ = stream.read(16000 * 5)
+            audio = speech_recognition.AudioData(bytes(data), 16000, 2)
+            text = speech_recognition.Recognizer().recognize_google(
+                audio, language="uk-UA")
+            self.events.put(("voice", (True, text)))
+        except ImportError:
+            self.events.put(("voice", (
+                False, "Для голосу встанови: py -m pip install "
+                       "SpeechRecognition sounddevice")))
+        except Exception as error:
+            self.events.put(("voice", (
+                False, f"Не вдалося розпізнати голос. {error}")))
+
     def extra_command(self, text, command):
         """Команди 3.3. True, якщо команду вже виконано."""
+        if text.startswith("?"):
+            self.ask_ai(text[1:].strip())
+            return True
+        for latin, local in (("youtube", "ютуб"), ("tiktok", "тікток"),
+                             ("google", "гугл")):
+            command = command.replace(latin, local)
+
         search = re.match(r"(?:загугли|гугл)\s+(.+)", command)
         if search:
             webbrowser.open("https://www.google.com/search?q="
@@ -954,7 +1107,7 @@ class Jarvis(ctk.CTk):
             return True
 
         timer = re.search(
-            r"(?:таймер|нагадай через)\s+(\d{1,4})\s*"
+            r"(?:таймер(?:\s+на)?|нагадай через)\s+(\d{1,4})\s*"
             r"(сек\w*|хв\w*|год\w*)?\s*(.*)", text, re.IGNORECASE)
         if timer:
             unit = (timer[2] or "хв").lower()
@@ -1014,8 +1167,7 @@ class Jarvis(ctk.CTk):
         elif has("привіт"):
             self.log("JARVIS", "Привіт, бос! Готовий допомагати.")
         else:
-            self.log("JARVIS", "Поки не розумію цю команду. "
-                               "Напиши 'допомога'.")
+            self.ask_ai(text)
 
 
 if __name__ == "__main__":
